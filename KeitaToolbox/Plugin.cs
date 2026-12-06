@@ -74,6 +74,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private OutOnALimbFeature? outOnALimbFeature;
     private PartyAliasFeature? partyAliasFeature;
     private AdventurerPlateFeature? adventurerPlateFeature;
+    private FloatingDockFeature? floatingDockFeature;
     private bool omenServicesInitialized;
     private bool runtimeInitialized;
     private readonly HttpClient unlockClient = new()
@@ -96,7 +97,9 @@ public sealed partial class Plugin : IDalamudPlugin
     public Plugin()
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
-        Config.Initialize(PluginInterface);
+        Config.Initialize(
+            PluginInterface,
+            ex => Log.Warning(ex, "Failed to save KeitaToolbox configuration."));
         if (Config.Migrate())
             Config.Save();
 
@@ -187,7 +190,11 @@ public sealed partial class Plugin : IDalamudPlugin
         adventurerPlateFeature = CreateFeature(
             "adventurer plate inspector",
             () => new AdventurerPlateFeature());
+        floatingDockFeature = CreateFeature(
+            "floating window dock",
+            () => new FloatingDockFeature(OpenFloatingDockSettings));
 
+        Config.EnableDeferredSave();
         Framework.Update += OnFrameworkUpdate;
         PluginInterface.UiBuilder.Draw += DrawFloatingButton;
         usageTask = SendUsageAsync(usageCancellation.Token);
@@ -212,6 +219,7 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(fashionReportFeature, "Fashion Report assistant");
         DisposeFeature(partyAliasFeature, "party name aliases");
         DisposeFeature(adventurerPlateFeature, "adventurer plate inspector");
+        DisposeFeature(floatingDockFeature, "floating window dock");
         DisposeFeature(aeAssistStartupFeature, "AEAssist startup automation");
         DisposeFeature(voidAetherFeature, "void aether tools");
         DisposeFeature(occultPotFeature, "Magic Pot Assistant");
@@ -223,6 +231,11 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(autoLeaveFeature, "automatic duty leave");
         DisposeFeature(autoInviteFeature, "automatic party invite");
         DisposeFeature(basicFeatures, "general tools");
+        TryCleanup("configuration flush", () =>
+        {
+            Config.DisableDeferredSave();
+            Config.FlushPendingSave(force: true);
+        });
 
         TryCleanup("usage task cancellation", usageCancellation.Cancel);
         TryCleanup("usage HTTP client", usageClient.Dispose);
@@ -262,7 +275,9 @@ public sealed partial class Plugin : IDalamudPlugin
             advancedToolsFeature?.UpdatePartyBuffs();
             verificationMonitorFeature?.Update();
             adventurerPlateFeature?.Update();
+            floatingDockFeature?.Update();
             CompleteUsageRequest();
+            Config.FlushPendingSave();
         }
         catch (Exception ex)
         {
@@ -331,6 +346,21 @@ public sealed partial class Plugin : IDalamudPlugin
 
         if (adventurerPlateFeature?.HandleCommand(trimmed) == true)
             return;
+
+        if (trimmed.Equals("dock", StringComparison.OrdinalIgnoreCase))
+        {
+            if (floatingDockFeature == null)
+                Chat.PrintError("[Keita 工具箱] 悬浮窗收纳功能当前不可用。");
+            else
+                floatingDockFeature.ToggleDrawer();
+            return;
+        }
+
+        if (trimmed.Equals("dock settings", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenFloatingDockSettings();
+            return;
+        }
 
         if (voidAetherFeature?.HandleCommand(trimmed) == true)
             return;

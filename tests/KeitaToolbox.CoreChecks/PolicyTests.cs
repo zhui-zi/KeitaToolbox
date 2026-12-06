@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Numerics;
+using Dalamud.Plugin;
 using KeitaToolbox;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -732,5 +734,177 @@ public sealed class PolicyTests
         Assert.AreEqual(10_000, AdvancedUtilityPolicy.GetHeartbeatIntervalMs(true, true));
         Assert.AreEqual(140_000, AdvancedUtilityPolicy.GetHeartbeatIntervalMs(true, false));
         Assert.AreEqual(140_000, AdvancedUtilityPolicy.GetHeartbeatIntervalMs(false, true));
+    }
+
+    [TestMethod]
+    public void FloatingDockMatchesExactNameAndStableId()
+    {
+        Assert.IsTrue(FloatingDockPolicy.MatchesWindow("AEAssistShortcut", "AEAssistShortcut"));
+        Assert.IsTrue(FloatingDockPolicy.MatchesWindow(
+            "ACT Launcher###DalamudActCompatLauncher",
+            "不同标题###DalamudActCompatLauncher"));
+        Assert.IsTrue(FloatingDockPolicy.MatchesWindow(
+            "###KeitaToolboxFloatingButton",
+            "Keita 工具箱悬浮按钮###KeitaToolboxFloatingButton"));
+        Assert.IsFalse(FloatingDockPolicy.MatchesWindow("AEAssistShortcut", "KodakkuAssistShortcut"));
+        Assert.IsFalse(FloatingDockPolicy.MatchesWindow("###", "Title###Other"));
+    }
+
+    [TestMethod]
+    public void FloatingDockFiltersLikelyFloatingButtons()
+    {
+        var viewport = new Vector2(1920f, 1080f);
+        Assert.IsTrue(FloatingDockPolicy.IsLikelyFloatingButton(
+            "AEAssistShortcut",
+            new Vector2(60f, 60f),
+            viewport,
+            hasParent: false,
+            isNoInputs: false,
+            isPopupOrTooltip: false));
+        Assert.IsFalse(FloatingDockPolicy.IsLikelyFloatingButton(
+            "PctWindow#BOCCHI",
+            new Vector2(1920f, 1080f),
+            viewport,
+            hasParent: false,
+            isNoInputs: false,
+            isPopupOrTooltip: false));
+        Assert.IsFalse(FloatingDockPolicy.IsLikelyFloatingButton(
+            FloatingDockPolicy.TrayWindowName,
+            new Vector2(100f, 100f),
+            viewport,
+            hasParent: false,
+            isNoInputs: false,
+            isPopupOrTooltip: false));
+        Assert.IsFalse(FloatingDockPolicy.IsLikelyFloatingButton(
+            "ChildBtn",
+            new Vector2(60f, 60f),
+            viewport,
+            hasParent: true,
+            isNoInputs: false,
+            isPopupOrTooltip: false));
+        Assert.IsFalse(FloatingDockPolicy.IsLikelyFloatingButton(
+            "ClickThroughOverlay",
+            new Vector2(60f, 60f),
+            viewport,
+            hasParent: false,
+            isNoInputs: true,
+            isPopupOrTooltip: false));
+    }
+
+    [TestMethod]
+    public void FloatingDockComputesBoundedUniformTrayLayout()
+    {
+        var items = new[]
+        {
+            new FloatingDockSlotInput("a", "Keita", new Vector2(69f, 69f)),
+            new FloatingDockSlotInput("b", "ACT", new Vector2(96f, 96f)),
+            new FloatingDockSlotInput("c", "Kodakku", new Vector2(60f, 60f)),
+            new FloatingDockSlotInput("d", "AEAssist", new Vector2(60f, 60f)),
+        };
+
+        var topLayout = FloatingDockPolicy.ComputeTrayLayout(
+            new Vector2(1750f, 8f),
+            new Vector2(1890f, 36f),
+            Vector2.Zero,
+            new Vector2(1920f, 1080f),
+            items,
+            maxColumns: 6,
+            showLabels: true,
+            uiScale: 1f);
+
+        Assert.AreEqual(4, topLayout.Slots.Count);
+        Assert.IsTrue(topLayout.TrayPos.Y >= 36f);
+        Assert.IsTrue(topLayout.TrayPos.X + topLayout.TraySize.X <= 1920f);
+        Assert.AreEqual(
+            topLayout.Slots[0].TileMax.X - topLayout.Slots[0].TileMin.X,
+            topLayout.Slots[1].TileMax.X - topLayout.Slots[1].TileMin.X);
+        Assert.IsTrue(topLayout.Slots[0].WindowPos.X >= topLayout.Slots[0].TileMin.X);
+        Assert.IsTrue(topLayout.Slots[0].WindowPos.X + 69f <= topLayout.Slots[0].TileMax.X);
+
+        var bottomLayout = FloatingDockPolicy.ComputeTrayLayout(
+            new Vector2(1600f, 1040f),
+            new Vector2(1720f, 1070f),
+            Vector2.Zero,
+            new Vector2(1920f, 1080f),
+            items,
+            maxColumns: 2,
+            showLabels: true,
+            uiScale: 1f);
+
+        Assert.IsTrue(bottomLayout.TrayPos.Y + bottomLayout.TraySize.Y <= 1040f);
+        Assert.IsTrue(bottomLayout.Slots[2].TileMin.Y > bottomLayout.Slots[0].TileMax.Y);
+    }
+
+    [TestMethod]
+    public void ConfigurationMigrateSeedsFloatingDockPresetsOnce()
+    {
+        var config = new Configuration();
+        Assert.IsTrue(config.Migrate());
+        Assert.IsTrue(config.FloatingDock.PresetsInitialized);
+        Assert.IsTrue(config.FloatingDock.Entries.Count >= FloatingDockPolicy.BuiltInPresets.Length);
+
+        config.FloatingDock.Entries.Clear();
+        Assert.IsFalse(config.Migrate());
+        Assert.AreEqual(0, config.FloatingDock.Entries.Count);
+    }
+
+    [TestMethod]
+    public void ConfigurationSaveCoalescesRapidEditsAndRetriesTransientErrors()
+    {
+        var now = 1_000L;
+        var errors = new List<Exception>();
+        var stubInterface = new StubPluginInterface();
+        var config = new Configuration();
+        config.Initialize(stubInterface, errors.Add, () => now);
+        config.EnableDeferredSave();
+
+        // Rapid edits within the debounce window coalesce into a single save.
+        config.Save();
+        now += 50;
+        config.Save();
+        now += 50;
+        config.Save();
+        Assert.AreEqual(0, stubInterface.SaveAttempts);
+        Assert.IsFalse(config.FlushPendingSave());
+        Assert.AreEqual(0, stubInterface.SaveAttempts);
+
+        // Simulate transient Win32 access denied on first flush.
+        stubInterface.RemainingFailures = 1;
+        now += 250;
+        Assert.IsFalse(config.FlushPendingSave());
+        Assert.AreEqual(1, stubInterface.SaveAttempts);
+        Assert.HasCount(1, errors);
+
+        // Before backoff elapses, no retry is attempted.
+        now += 200;
+        Assert.IsFalse(config.FlushPendingSave());
+        Assert.AreEqual(1, stubInterface.SaveAttempts);
+
+        // Once backoff elapses, retry succeeds cleanly.
+        now += 350;
+        Assert.IsTrue(config.FlushPendingSave());
+        Assert.AreEqual(2, stubInterface.SaveAttempts);
+        Assert.IsFalse(config.FlushPendingSave());
+
+        // Forced flush writes immediately before debounce expires.
+        config.Save();
+        Assert.IsTrue(config.FlushPendingSave(force: true));
+        Assert.AreEqual(3, stubInterface.SaveAttempts);
+    }
+
+    private sealed class StubPluginInterface : IDalamudPluginInterface
+    {
+        public int SaveAttempts { get; private set; }
+        public int RemainingFailures { get; set; }
+
+        public void SavePluginConfig(object configuration)
+        {
+            SaveAttempts++;
+            if (RemainingFailures > 0)
+            {
+                RemainingFailures--;
+                throw new Win32Exception(5, "Access is denied.");
+            }
+        }
     }
 }

@@ -28,7 +28,7 @@ public sealed partial class Plugin
             ImGuiCond.FirstUseEver);
 
         var visible = ImGui.Begin(
-            "Keita 工具箱悬浮按钮###KeitaToolboxFloatingButton",
+            FloatingDockPolicy.FloatingButtonWindowName,
             ImGuiWindowFlags.AlwaysAutoResize |
             ImGuiWindowFlags.NoDecoration |
             ImGuiWindowFlags.NoScrollbar |
@@ -41,6 +41,7 @@ public sealed partial class Plugin
             if (!visible)
                 return;
 
+            var docked = floatingDockFeature?.IsWindowDocked(FloatingDockPolicy.FloatingButtonWindowName) == true;
             var buttonSize = new Vector2(32.2f, 32.2f) * scale;
             var clicked = DrawFloatingButtonIcon(buttonSize);
             if (clicked)
@@ -49,9 +50,17 @@ public sealed partial class Plugin
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetTooltip(
-                    windowOpen
-                        ? "左键关闭设置 · 右键拖动位置"
-                        : "左键打开设置 · 右键拖动位置");
+                    docked
+                        ? (windowOpen ? "左键关闭设置" : "左键打开设置")
+                        : (windowOpen
+                            ? "左键关闭设置 · 右键拖动位置"
+                            : "左键打开设置 · 右键拖动位置"));
+            }
+
+            if (docked)
+            {
+                floatingButtonDragging = false;
+                return;
             }
 
             if (ImGui.IsWindowHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right))

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using Dalamud.Configuration;
 using Dalamud.Game.Text;
 using Dalamud.Plugin;
@@ -34,13 +37,189 @@ public sealed class Configuration : IPluginConfiguration
     public VerificationMonitorSettings VerificationMonitor { get; set; } = new();
     public PartyAliasSettings PartyAlias { get; set; } = new();
     public AdventurerPlateSettings AdventurerPlate { get; set; } = new();
+    public FloatingDockSettings FloatingDock { get; set; } = new();
+
+    private const long SaveDebounceMs = 250;
+    private const long SaveRetryBaseMs = 500;
+    private const long SaveRetryMaxMs = 5000;
+    private const int MaxSaveRetryAttempts = 8;
+    private const int ImmediateSaveMaxAttempts = 3;
 
     [NonSerialized]
     private IDalamudPluginInterface? pluginInterface;
 
-    public void Initialize(IDalamudPluginInterface value) => pluginInterface = value;
+    [NonSerialized]
+    private Action<Exception>? saveErrorHandler;
 
-    public void Save() => pluginInterface?.SavePluginConfig(this);
+    [NonSerialized]
+    private Func<long>? tickProvider;
+
+    [NonSerialized]
+    private object? saveSync;
+
+    [NonSerialized]
+    private bool deferredSaveEnabled;
+
+    [NonSerialized]
+    private bool savePending;
+
+    [NonSerialized]
+    private int saveGeneration;
+
+    [NonSerialized]
+    private long nextSaveTickMs;
+
+    [NonSerialized]
+    private int consecutiveSaveFailures;
+
+    private object SaveLock
+    {
+        get
+        {
+            var current = saveSync;
+            if (current != null)
+                return current;
+
+            var created = new object();
+            return Interlocked.CompareExchange(ref saveSync, created, null) ?? created;
+        }
+    }
+
+    public void Initialize(
+        IDalamudPluginInterface value,
+        Action<Exception>? onSaveError = null,
+        Func<long>? clock = null)
+    {
+        lock (SaveLock)
+        {
+            pluginInterface = value;
+            saveErrorHandler = onSaveError;
+            tickProvider = clock;
+            deferredSaveEnabled = false;
+            savePending = false;
+            saveGeneration = 0;
+            nextSaveTickMs = 0;
+            consecutiveSaveFailures = 0;
+        }
+    }
+
+    public void EnableDeferredSave()
+    {
+        lock (SaveLock)
+            deferredSaveEnabled = true;
+    }
+
+    public void DisableDeferredSave()
+    {
+        lock (SaveLock)
+            deferredSaveEnabled = false;
+    }
+
+    public void Save()
+    {
+        var now = GetTickCountMs();
+        bool shouldSaveImmediately;
+        lock (SaveLock)
+        {
+            if (pluginInterface == null)
+                return;
+
+            saveGeneration++;
+            savePending = true;
+            consecutiveSaveFailures = 0;
+            nextSaveTickMs = now + SaveDebounceMs;
+            shouldSaveImmediately = !deferredSaveEnabled;
+        }
+
+        if (shouldSaveImmediately)
+            FlushPendingSave(force: true);
+    }
+
+    public bool FlushPendingSave(bool force = false)
+    {
+        var now = GetTickCountMs();
+        IDalamudPluginInterface? targetInterface;
+        int targetGeneration;
+        var attempts = force ? ImmediateSaveMaxAttempts : 1;
+
+        lock (SaveLock)
+        {
+            if (!savePending || pluginInterface == null)
+                return false;
+
+            if (!force && now < nextSaveTickMs)
+                return false;
+
+            targetInterface = pluginInterface;
+            targetGeneration = saveGeneration;
+        }
+
+        Exception? lastException = null;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            try
+            {
+                targetInterface.SavePluginConfig(this);
+                lock (SaveLock)
+                {
+                    consecutiveSaveFailures = 0;
+                    if (saveGeneration == targetGeneration)
+                        savePending = false;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                lastException = ex;
+                if (attempt + 1 < attempts && IsTransientFileError(ex))
+                {
+                    if (tickProvider == null)
+                        Thread.Sleep(25 * (attempt + 1));
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        if (lastException == null)
+            return false;
+
+        Action<Exception>? handler;
+        bool shouldReport;
+        lock (SaveLock)
+        {
+            consecutiveSaveFailures++;
+            shouldReport = force ||
+                           consecutiveSaveFailures == 1 ||
+                           consecutiveSaveFailures >= MaxSaveRetryAttempts;
+            handler = saveErrorHandler;
+
+            if (consecutiveSaveFailures < MaxSaveRetryAttempts)
+            {
+                savePending = true;
+                var backoffMs = Math.Min(
+                    SaveRetryMaxMs,
+                    SaveRetryBaseMs << Math.Min(consecutiveSaveFailures - 1, 4));
+                nextSaveTickMs = now + backoffMs;
+            }
+            else
+            {
+                savePending = false;
+            }
+        }
+
+        if (shouldReport)
+            handler?.Invoke(lastException);
+
+        return false;
+    }
+
+    private long GetTickCountMs() => tickProvider?.Invoke() ?? Environment.TickCount64;
+
+    private static bool IsTransientFileError(Exception ex) =>
+        ex is Win32Exception or IOException or UnauthorizedAccessException;
 
     public bool Migrate()
     {
@@ -72,6 +251,60 @@ public sealed class Configuration : IPluginConfiguration
         VerificationMonitor = Ensure(VerificationMonitor, ref changed);
         PartyAlias = Ensure(PartyAlias, ref changed);
         AdventurerPlate = Ensure(AdventurerPlate, ref changed);
+        FloatingDock = Ensure(FloatingDock, ref changed);
+        FloatingDock.BarLabel = EnsureString(FloatingDock.BarLabel, ref changed);
+        if (string.IsNullOrWhiteSpace(FloatingDock.BarLabel))
+        {
+            FloatingDock.BarLabel = "悬浮窗";
+            changed = true;
+        }
+
+        FloatingDock.Entries = Ensure(FloatingDock.Entries, ref changed);
+        var clampedMaxColumns = Math.Clamp(FloatingDock.MaxColumns, 1, 12);
+        if (FloatingDock.MaxColumns != clampedMaxColumns)
+        {
+            FloatingDock.MaxColumns = clampedMaxColumns;
+            changed = true;
+        }
+
+        var dockEntryCount = FloatingDock.Entries.Count;
+        FloatingDock.Entries.RemoveAll(static entry =>
+            entry == null || string.IsNullOrWhiteSpace(entry.WindowName));
+        changed |= dockEntryCount != FloatingDock.Entries.Count;
+        foreach (var entry in FloatingDock.Entries)
+        {
+            var normalizedWindow = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
+            if (!string.Equals(entry.WindowName, normalizedWindow, StringComparison.Ordinal))
+            {
+                entry.WindowName = normalizedWindow;
+                changed = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.DisplayName))
+            {
+                entry.DisplayName = FloatingDockPolicy.SuggestDisplayName(entry.WindowName);
+                changed = true;
+            }
+        }
+
+        if (!FloatingDock.PresetsInitialized)
+        {
+            FloatingDock.PresetsInitialized = true;
+            foreach (var preset in FloatingDockPolicy.BuiltInPresets)
+            {
+                if (!FloatingDock.Entries.Any(entry =>
+                        FloatingDockPolicy.MatchesWindow(entry.WindowName, preset.WindowName)))
+                {
+                    FloatingDock.Entries.Add(new FloatingDockEntry
+                    {
+                        WindowName = preset.WindowName,
+                        DisplayName = preset.DisplayName,
+                        Enabled = true,
+                    });
+                }
+            }
+            changed = true;
+        }
 
         AnonymousInstallId = EnsureString(AnonymousInstallId, ref changed);
         OccultPotAssistantConfig = EnsureString(OccultPotAssistantConfig, ref changed);
@@ -253,6 +486,29 @@ public sealed class AdventurerPlateSettings
     public bool AutoOpen { get; set; } = true;
     public bool IgnoreOwnPlate { get; set; }
     public bool Pinned { get; set; }
+}
+
+[Serializable]
+public sealed class FloatingDockSettings
+{
+    public bool Enabled { get; set; }
+    public string BarLabel { get; set; } = "悬浮窗";
+    public bool ShowActiveCount { get; set; } = true;
+    public bool HideBarWhenEmpty { get; set; }
+    public bool ShowLabels { get; set; } = true;
+    public bool AutoCloseOnClickOutside { get; set; } = true;
+    public bool AutoCloseAfterIconClick { get; set; }
+    public int MaxColumns { get; set; } = 6;
+    public bool PresetsInitialized { get; set; }
+    public List<FloatingDockEntry> Entries { get; set; } = [];
+}
+
+[Serializable]
+public sealed class FloatingDockEntry
+{
+    public string WindowName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
 }
 
 [Serializable]

@@ -34,7 +34,7 @@ public sealed partial class Plugin
             "插件验证到期监控、AEAssist 启动自动化、BMR 参数联动与场景插件切换。"),
         SettingsPage.SystemAndAbout => (
             "系统与关于",
-            "悬浮按钮入口、输入法修复、系统心跳、调试日志与项目许可信息。"),
+            "悬浮按钮入口、悬浮窗收纳、输入法修复、系统心跳、调试日志与项目许可信息。"),
         _ => throw new ArgumentOutOfRangeException(nameof(page), page, null),
     };
 
@@ -112,94 +112,119 @@ public sealed partial class Plugin
         ImGui.Dummy(new Vector2(0f, 6f * scale));
     }
 
-    private void DrawDutyAndPartyPage(float scale)
+    private static void DrawTabBar(string id, Action drawTabs)
     {
-        if (!ImGui.BeginTabBar("###DutyAndPartyTabs"))
+        if (!ImGui.BeginTabBar(id))
             return;
 
-        if (ImGui.BeginTabItem("副本流程"))
+        try
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            basicFeatures?.DrawCommenceSettings();
-            ImGui.Spacing();
-            if (autoTreasureOpenFeature == null)
-                DrawUnavailable("自动开箱");
-            else
-                autoTreasureOpenFeature.DrawSettings();
-            ImGui.Spacing();
-            autoLeaveFeature?.DrawSettings();
-            ImGui.Spacing();
-            basicFeatures?.DrawAnnouncementSettings();
+            drawTabs();
+        }
+        finally
+        {
+            ImGui.EndTabBar();
+        }
+    }
+
+    private static void DrawTabItem(
+        string label,
+        Action drawContent,
+        ImGuiTabItemFlags flags = ImGuiTabItemFlags.None)
+    {
+        if (!ImGui.BeginTabItem(label, flags))
+            return;
+
+        try
+        {
+            drawContent();
+        }
+        finally
+        {
             ImGui.EndTabItem();
         }
+    }
 
-        if (ImGui.BeginTabItem("组队与交易"))
+    private void DrawDutyAndPartyPage(float scale)
+    {
+        DrawTabBar("###DutyAndPartyTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            autoInviteFeature?.DrawSettings();
-            ImGui.Spacing();
-            basicFeatures?.DrawPartyFinderSettings();
-            ImGui.Spacing();
-            if (autoRefuseTradeFeature == null)
-                DrawUnavailable("按条件自动拒绝交易");
-            else
-                autoRefuseTradeFeature.DrawSettings();
-            ImGui.Spacing();
-            if (partyAliasFeature == null)
-                DrawUnavailable("小队姓名伪装");
-            else
-                partyAliasFeature.DrawSettings();
-            ImGui.EndTabItem();
-        }
+            DrawTabItem("副本流程", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                basicFeatures?.DrawCommenceSettings();
+                ImGui.Spacing();
+                if (autoTreasureOpenFeature == null)
+                    DrawUnavailable("自动开箱");
+                else
+                    autoTreasureOpenFeature.DrawSettings();
+                ImGui.Spacing();
+                autoLeaveFeature?.DrawSettings();
+                ImGui.Spacing();
+                basicFeatures?.DrawAnnouncementSettings();
+            });
 
-        ImGui.EndTabBar();
+            DrawTabItem("组队与交易", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                autoInviteFeature?.DrawSettings();
+                ImGui.Spacing();
+                basicFeatures?.DrawPartyFinderSettings();
+                ImGui.Spacing();
+                if (autoRefuseTradeFeature == null)
+                    DrawUnavailable("按条件自动拒绝交易");
+                else
+                    autoRefuseTradeFeature.DrawSettings();
+                ImGui.Spacing();
+                if (partyAliasFeature == null)
+                    DrawUnavailable("小队姓名伪装");
+                else
+                    partyAliasFeature.DrawSettings();
+            });
+        });
     }
 
     private void DrawCharacterAndServicesPage(float scale)
     {
-        if (!ImGui.BeginTabBar("###CharacterAndServicesTabs"))
-            return;
-
-        if (ImGui.BeginTabItem("装备与外观"))
+        DrawTabBar("###CharacterAndServicesTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (mapGearsetFeature == null)
-                DrawUnavailable("按地图自动切换装备套装");
-            else
-                mapGearsetFeature.DrawSettings();
-            ImGui.Spacing();
-            if (portraitFeature == null)
-                DrawUnavailable("肖像与装备套装同步");
-            else
-                portraitFeature.DrawSettings();
-            ImGui.Spacing();
-            adventurerPlateFeature?.DrawSettings();
-            ImGui.EndTabItem();
-        }
-
-        var voidServicesTabFlags = pendingVoidServicesTab
-            ? ImGuiTabItemFlags.SetSelected
-            : ImGuiTabItemFlags.None;
-        pendingVoidServicesTab = false;
-        if (ImGui.BeginTabItem("虚空便捷服务", voidServicesTabFlags))
-        {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (voidAetherFeature == null)
+            DrawTabItem("装备与外观", () =>
             {
-                DrawUnavailable("虚空便捷服务");
-            }
-            else
-            {
-                voidAetherFeature.DrawCharacterAndInterfaceSettings();
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (mapGearsetFeature == null)
+                    DrawUnavailable("按地图自动切换装备套装");
+                else
+                    mapGearsetFeature.DrawSettings();
                 ImGui.Spacing();
-                voidAetherFeature.DrawPartyAndTradeSettings();
+                if (portraitFeature == null)
+                    DrawUnavailable("肖像与装备套装同步");
+                else
+                    portraitFeature.DrawSettings();
                 ImGui.Spacing();
-                voidAetherFeature.DrawMovementAndSystemSettings();
-            }
-            ImGui.EndTabItem();
-        }
+                adventurerPlateFeature?.DrawSettings();
+            });
 
-        ImGui.EndTabBar();
+            var voidServicesTabFlags = pendingVoidServicesTab
+                ? ImGuiTabItemFlags.SetSelected
+                : ImGuiTabItemFlags.None;
+            pendingVoidServicesTab = false;
+            DrawTabItem("虚空便捷服务", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (voidAetherFeature == null)
+                {
+                    DrawUnavailable("虚空便捷服务");
+                }
+                else
+                {
+                    voidAetherFeature.DrawCharacterAndInterfaceSettings();
+                    ImGui.Spacing();
+                    voidAetherFeature.DrawPartyAndTradeSettings();
+                    ImGui.Spacing();
+                    voidAetherFeature.DrawMovementAndSystemSettings();
+                }
+            }, voidServicesTabFlags);
+        });
     }
 
     private void DrawPvpPage(float scale)
@@ -238,32 +263,28 @@ public sealed partial class Plugin
         if (!DrawProtectedFeatureGate())
             return;
 
-        if (!ImGui.BeginTabBar("###CombatToolsTabs"))
-            return;
-
-        if (ImGui.BeginTabItem("技能与团辅"))
+        DrawTabBar("###CombatToolsTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (advancedToolsFeature == null)
-                DrawUnavailable("技能距离与团辅管理");
-            else
-                advancedToolsFeature.DrawCombatOffenseSettings();
-            ImGui.EndTabItem();
-        }
+            DrawTabItem("技能与团辅", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (advancedToolsFeature == null)
+                    DrawUnavailable("技能距离与团辅管理");
+                else
+                    advancedToolsFeature.DrawCombatOffenseSettings();
+            });
 
-        if (ImGui.BeginTabItem("生存与状态"))
-        {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            DrawInstantReturnSettings();
-            ImGui.Spacing();
-            if (advancedToolsFeature == null)
-                DrawUnavailable("生存与异常状态设置");
-            else
-                advancedToolsFeature.DrawCombatUtilitySettings();
-            ImGui.EndTabItem();
-        }
-
-        ImGui.EndTabBar();
+            DrawTabItem("生存与状态", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                DrawInstantReturnSettings();
+                ImGui.Spacing();
+                if (advancedToolsFeature == null)
+                    DrawUnavailable("生存与异常状态设置");
+                else
+                    advancedToolsFeature.DrawCombatUtilitySettings();
+            });
+        });
     }
 
     private void DrawMovementPage(float scale)
@@ -271,103 +292,112 @@ public sealed partial class Plugin
         if (!DrawProtectedFeatureGate())
             return;
 
-        if (!ImGui.BeginTabBar("###MovementToolsTabs"))
-            return;
-
-        if (ImGui.BeginTabItem("移动控制"))
+        DrawTabBar("###MovementToolsTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (advancedToolsFeature == null)
-                DrawUnavailable("移动控制");
-            else
-                advancedToolsFeature.DrawMovementControlSettings();
-            ImGui.EndTabItem();
-        }
+            DrawTabItem("移动控制", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (advancedToolsFeature == null)
+                    DrawUnavailable("移动控制");
+                else
+                    advancedToolsFeature.DrawMovementControlSettings();
+            });
 
-        if (ImGui.BeginTabItem("探索与传送"))
-        {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (advancedToolsFeature == null)
-                DrawUnavailable("探索与传送设置");
-            else
-                advancedToolsFeature.DrawExplorationAndTeleportSettings();
-            ImGui.EndTabItem();
-        }
-
-        ImGui.EndTabBar();
+            DrawTabItem("探索与传送", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (advancedToolsFeature == null)
+                    DrawUnavailable("探索与传送设置");
+                else
+                    advancedToolsFeature.DrawExplorationAndTeleportSettings();
+            });
+        });
     }
 
     private void DrawIntegrationsPage(float scale)
     {
-        if (!ImGui.BeginTabBar("###IntegrationsTabs"))
-            return;
-
-        if (ImGui.BeginTabItem("验证与启动"))
+        DrawTabBar("###IntegrationsTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            if (verificationMonitorFeature == null)
+            DrawTabItem("验证与启动", () =>
             {
-                DrawUnavailable("插件验证监控");
-            }
-            else if (ImGui.CollapsingHeader("插件验证监控", ImGuiTreeNodeFlags.DefaultOpen))
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (verificationMonitorFeature == null)
+                {
+                    DrawUnavailable("插件验证监控");
+                }
+                else if (ImGui.CollapsingHeader("插件验证监控", ImGuiTreeNodeFlags.DefaultOpen))
+                {
+                    verificationMonitorFeature.DrawSettings();
+                }
+
+                ImGui.Spacing();
+                if (aeAssistStartupFeature == null)
+                    DrawUnavailable("AEAssist 启动自动化");
+                else
+                    aeAssistStartupFeature.DrawSettings();
+            });
+
+            var switcherTabFlags = pendingIntegrationSwitcherTab
+                ? ImGuiTabItemFlags.SetSelected
+                : ImGuiTabItemFlags.None;
+            pendingIntegrationSwitcherTab = false;
+            DrawTabItem("联动切换", () =>
             {
-                verificationMonitorFeature.DrawSettings();
-            }
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                basicFeatures?.DrawBmraiSettings();
+                ImGui.Spacing();
+                basicFeatures?.DrawPluginSwitcherSettings();
+            }, switcherTabFlags);
+        });
+    }
 
-            ImGui.Spacing();
-            if (aeAssistStartupFeature == null)
-                DrawUnavailable("AEAssist 启动自动化");
-            else
-                aeAssistStartupFeature.DrawSettings();
-            ImGui.EndTabItem();
-        }
+    private bool pendingSystemInterfaceTab;
 
-        var switcherTabFlags = pendingIntegrationSwitcherTab
-            ? ImGuiTabItemFlags.SetSelected
-            : ImGuiTabItemFlags.None;
-        pendingIntegrationSwitcherTab = false;
-        if (ImGui.BeginTabItem("联动切换", switcherTabFlags))
-        {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            basicFeatures?.DrawBmraiSettings();
-            ImGui.Spacing();
-            basicFeatures?.DrawPluginSwitcherSettings();
-            ImGui.EndTabItem();
-        }
-
-        ImGui.EndTabBar();
+    private void OpenFloatingDockSettings()
+    {
+        selectedSettingsPage = SettingsPage.SystemAndAbout;
+        pendingSystemInterfaceTab = true;
+        windowOpen = true;
     }
 
     private void DrawSystemAndAboutPage(float scale)
     {
-        if (!ImGui.BeginTabBar("###SystemAndAboutTabs"))
-            return;
-
-        if (ImGui.BeginTabItem("界面与系统"))
+        DrawTabBar("###SystemAndAboutTabs", () =>
         {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            DrawFloatingButtonSettings();
-            ImGui.Spacing();
-            basicFeatures?.DrawImeSettings();
-            if (DrawProtectedFeatureGate())
+            var interfaceTabFlags = pendingSystemInterfaceTab
+                ? ImGuiTabItemFlags.SetSelected
+                : ImGuiTabItemFlags.None;
+            pendingSystemInterfaceTab = false;
+            DrawTabItem("界面与系统", () =>
             {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                DrawFloatingButtonSettings();
                 ImGui.Spacing();
-                if (advancedToolsFeature == null)
-                    DrawUnavailable("系统状态与诊断");
-                else
-                    advancedToolsFeature.DrawSystemAndDiagnosticsSettings();
-            }
-            ImGui.EndTabItem();
-        }
+                if (ImGui.CollapsingHeader("悬浮窗收纳（基本情报栏）", ImGuiTreeNodeFlags.DefaultOpen))
+                {
+                    if (floatingDockFeature == null)
+                        DrawUnavailable("悬浮窗收纳");
+                    else
+                        floatingDockFeature.DrawSettings();
+                }
+                ImGui.Spacing();
+                basicFeatures?.DrawImeSettings();
+                if (DrawProtectedFeatureGate())
+                {
+                    ImGui.Spacing();
+                    if (advancedToolsFeature == null)
+                        DrawUnavailable("系统状态与诊断");
+                    else
+                        advancedToolsFeature.DrawSystemAndDiagnosticsSettings();
+                }
+            }, interfaceTabFlags);
 
-        if (ImGui.BeginTabItem("关于"))
-        {
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            DrawAboutSection();
-            ImGui.EndTabItem();
-        }
-
-        ImGui.EndTabBar();
+            DrawTabItem("关于", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                DrawAboutSection();
+            });
+        });
     }
 
     private static void DrawAboutSection()

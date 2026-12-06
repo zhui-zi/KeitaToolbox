@@ -77,38 +77,59 @@ public sealed partial class Plugin
             new Vector2(760f * scale, 480f * scale),
             new Vector2(float.MaxValue, float.MaxValue));
 
+        bool open;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
-        var open = ImGui.Begin(title, ref windowOpen);
-        ImGui.PopStyleVar();
-        if (!open)
+        try
         {
-            ImGui.End();
-            return;
+            open = ImGui.Begin(title, ref windowOpen);
+        }
+        finally
+        {
+            ImGui.PopStyleVar();
         }
 
-        DrawSidebarNavigation(scale);
-        ImGui.SameLine(0f, 0f);
+        try
+        {
+            if (!open)
+                return;
 
-        // Single clean vertical divider between sidebar and content pane.
-        var drawList = ImGui.GetWindowDrawList();
-        var dividerPos = ImGui.GetCursorScreenPos();
-        var dividerHeight = ImGui.GetContentRegionAvail().Y;
-        var borderColor = ImGui.GetColorU32(ImGuiCol.Border);
-        drawList.AddLine(
-            dividerPos,
-            new Vector2(dividerPos.X, dividerPos.Y + dividerHeight),
-            borderColor,
-            1f);
+            DrawSidebarNavigation(scale);
+            ImGui.SameLine(0f, 0f);
 
-        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 1f);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18f * scale, 14f * scale));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8f * scale, 7f * scale));
-        if (ImGui.BeginChild("ToolboxSettingsContent", Vector2.Zero, false, ImGuiWindowFlags.AlwaysUseWindowPadding))
-            DrawSelectedSettingsPage(scale);
-        ImGui.EndChild();
-        ImGui.PopStyleVar(2);
+            // Single clean vertical divider between sidebar and content pane.
+            var drawList = ImGui.GetWindowDrawList();
+            var dividerPos = ImGui.GetCursorScreenPos();
+            var dividerHeight = ImGui.GetContentRegionAvail().Y;
+            var borderColor = ImGui.GetColorU32(ImGuiCol.Border);
+            drawList.AddLine(
+                dividerPos,
+                new Vector2(dividerPos.X, dividerPos.Y + dividerHeight),
+                borderColor,
+                1f);
 
-        ImGui.End();
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 1f);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18f * scale, 14f * scale));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8f * scale, 7f * scale));
+            var childVisible = ImGui.BeginChild(
+                "ToolboxSettingsContent",
+                Vector2.Zero,
+                false,
+                ImGuiWindowFlags.AlwaysUseWindowPadding);
+            try
+            {
+                if (childVisible)
+                    DrawSelectedSettingsPage(scale);
+            }
+            finally
+            {
+                ImGui.EndChild();
+                ImGui.PopStyleVar(2);
+            }
+        }
+        finally
+        {
+            ImGui.End();
+        }
     }
 
     private void DrawSidebarNavigation(float scale)
@@ -124,37 +145,44 @@ public sealed partial class Plugin
         ImGui.PushStyleColor(ImGuiCol.ChildBg, sidebarBg);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, 12f * scale));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6f * scale, 3f * scale));
-        if (ImGui.BeginChild(
-                "ToolboxSettingsNavigation",
-                new Vector2(sidebarWidth, 0f),
-                false,
-                ImGuiWindowFlags.AlwaysUseWindowPadding))
+        var visible = ImGui.BeginChild(
+            "ToolboxSettingsNavigation",
+            new Vector2(sidebarWidth, 0f),
+            false,
+            ImGuiWindowFlags.AlwaysUseWindowPadding);
+        try
         {
-            DrawNavigationGroup("日常与社交", first: true, scale);
-            DrawNavigationItem(SettingsPage.DutyAndParty, "副本与组队", scale);
-            DrawNavigationItem(SettingsPage.CharacterAndServices, "角色与虚空服务", scale);
+            if (visible)
+            {
+                DrawNavigationGroup("日常与社交", first: true, scale);
+                DrawNavigationItem(SettingsPage.DutyAndParty, "副本与组队", scale);
+                DrawNavigationItem(SettingsPage.CharacterAndServices, "角色与虚空服务", scale);
 
-            DrawNavigationGroup("玩法专题", first: false, scale);
-            DrawNavigationItem(SettingsPage.OccultCrescent, "新月岛", scale);
-            DrawNavigationItem(SettingsPage.Pvp, "PvP 与战场", scale);
-            DrawNavigationItem(SettingsPage.GoldSaucer, "金碟游乐场", scale);
+                DrawNavigationGroup("玩法专题", first: false, scale);
+                DrawNavigationItem(SettingsPage.OccultCrescent, "新月岛", scale);
+                DrawNavigationItem(SettingsPage.Pvp, "PvP 与战场", scale);
+                DrawNavigationItem(SettingsPage.GoldSaucer, "金碟游乐场", scale);
 
-            DrawNavigationGroup("战斗与移动", first: false, scale);
-            DrawNavigationItem(SettingsPage.Combat, "战斗辅助", scale);
-            DrawNavigationItem(SettingsPage.Movement, "移动与传送", scale);
+                DrawNavigationGroup("战斗与移动", first: false, scale);
+                DrawNavigationItem(SettingsPage.Combat, "战斗辅助", scale);
+                DrawNavigationItem(SettingsPage.Movement, "移动与传送", scale);
 
-            DrawNavigationGroup("生态与系统", first: false, scale);
-            DrawNavigationItem(SettingsPage.Integrations, "插件联动与验证", scale);
-            DrawNavigationItem(SettingsPage.SystemAndAbout, "系统与关于", scale);
+                DrawNavigationGroup("生态与系统", first: false, scale);
+                DrawNavigationItem(SettingsPage.Integrations, "插件联动与验证", scale);
+                DrawNavigationItem(SettingsPage.SystemAndAbout, "系统与关于", scale);
 
-            ImGui.Dummy(new Vector2(0f, 10f * scale));
-            ImGui.Separator();
-            ImGui.Dummy(new Vector2(0f, 4f * scale));
-            DrawDisabledWrapped("所有修改均自动保存");
+                ImGui.Dummy(new Vector2(0f, 10f * scale));
+                ImGui.Separator();
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                DrawDisabledWrapped("所有修改均自动保存");
+            }
         }
-        ImGui.EndChild();
-        ImGui.PopStyleVar(2);
-        ImGui.PopStyleColor();
+        finally
+        {
+            ImGui.EndChild();
+            ImGui.PopStyleVar(2);
+            ImGui.PopStyleColor();
+        }
     }
 
     private static void DrawNavigationGroup(string label, bool first, float scale)
@@ -227,41 +255,46 @@ public sealed partial class Plugin
     {
         var scale = UiScale;
         ImGui.SetNextWindowSize(new Vector2(620f * scale, 390f * scale), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin(
-                "Keita 工具箱使用须知###KeitaToolboxDisclaimer",
-                ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        var visible = ImGui.Begin(
+            "Keita 工具箱使用须知###KeitaToolboxDisclaimer",
+            ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings);
+        try
+        {
+            if (!visible)
+                return;
+
+            ImGui.TextColored(GetThemeAccentColor(), "免责声明");
+            ImGui.Separator();
+            ImGui.Spacing();
+            DrawWrapped(
+                "Keita 工具箱是第三方 Dalamud 插件，包含自动化、移动、战斗及系统相关功能。使用第三方工具可能违反游戏服务条款，并可能导致账号处罚、数据损坏、游戏崩溃或其他损失。");
+            ImGui.Spacing();
+            DrawWrapped(
+                "本项目按“原样”提供，不作任何明示或默示保证。使用者应自行了解并承担全部风险；作者及贡献者不对因使用本插件产生的任何索赔、损害或其他责任负责。");
+            ImGui.Spacing();
+            DrawWrapped("项目地址：");
+            DrawProjectLink();
+            ImGui.Spacing();
+            DrawWrapped("KeitaToolbox 源代码采用 MIT License 开源，随附的第三方组件适用其各自的许可证。完整许可文本见项目仓库中的 LICENSE 文件。");
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+            DrawWrapped("点击“同意并继续”即表示你已阅读、理解并接受以上内容。");
+            ImGui.Spacing();
+            var buttonWidth = 160f * scale;
+            ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), (ImGui.GetWindowWidth() - buttonWidth) / 2f));
+            if (ImGui.Button("同意并继续", new Vector2(buttonWidth, 0f)))
+            {
+                Config.DisclaimerAccepted = true;
+                Config.Save();
+                InitializeRuntime();
+                windowOpen = true;
+            }
+        }
+        finally
         {
             ImGui.End();
-            return;
         }
-        ImGui.TextColored(GetThemeAccentColor(), "免责声明");
-        ImGui.Separator();
-        ImGui.Spacing();
-        DrawWrapped(
-            "Keita 工具箱是第三方 Dalamud 插件，包含自动化、移动、战斗及系统相关功能。使用第三方工具可能违反游戏服务条款，并可能导致账号处罚、数据损坏、游戏崩溃或其他损失。");
-        ImGui.Spacing();
-        DrawWrapped(
-            "本项目按“原样”提供，不作任何明示或默示保证。使用者应自行了解并承担全部风险；作者及贡献者不对因使用本插件产生的任何索赔、损害或其他责任负责。");
-        ImGui.Spacing();
-        DrawWrapped("项目地址：");
-        DrawProjectLink();
-        ImGui.Spacing();
-        DrawWrapped("KeitaToolbox 源代码采用 MIT License 开源，随附的第三方组件适用其各自的许可证。完整许可文本见项目仓库中的 LICENSE 文件。");
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
-        DrawWrapped("点击“同意并继续”即表示你已阅读、理解并接受以上内容。");
-        ImGui.Spacing();
-        var buttonWidth = 160f * scale;
-        ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), (ImGui.GetWindowWidth() - buttonWidth) / 2f));
-        if (ImGui.Button("同意并继续", new Vector2(buttonWidth, 0f)))
-        {
-            Config.DisclaimerAccepted = true;
-            Config.Save();
-            InitializeRuntime();
-            windowOpen = true;
-        }
-        ImGui.End();
     }
 
     private static void DrawProjectLink()
