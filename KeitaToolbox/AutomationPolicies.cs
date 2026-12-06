@@ -5,13 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace KeitaToolbox;
 
-internal readonly record struct CrossDCCandidate(ushort DataCenter, long RemainingSeconds);
-
 internal enum AutoDigRunMode
 {
     ReturnToBase,
     ReenterCurrentIslandWhenTimeLow,
     AlternateIslands,
+    // Retained for deserialization of pre-merge CN configurations; normalized on load.
     CrossDataCenter
 }
 
@@ -20,14 +19,19 @@ internal static class AutoDigRunModePolicy
     internal const uint SouthTerritory = 1252;
     internal const uint NorthTerritory = 1346;
 
+    internal static AutoDigRunMode NormalizeMode(AutoDigRunMode mode) =>
+        mode == AutoDigRunMode.CrossDataCenter
+            ? AutoDigRunMode.ReenterCurrentIslandWhenTimeLow
+            : mode;
+
     internal static uint? SelectIslandDestination(
         AutoDigRunMode mode,
         uint currentTerritory,
-        float? islandTimeLeftSeconds) => mode switch
+        float? islandTimeLeftSeconds) => NormalizeMode(mode) switch
     {
         AutoDigRunMode.ReenterCurrentIslandWhenTimeLow
             when currentTerritory is SouthTerritory or NorthTerritory &&
-                 CrossDCRoutingPolicy.ShouldForceTravel(islandTimeLeftSeconds) => currentTerritory,
+                 IslandTransferPolicy.ShouldForceReenter(islandTimeLeftSeconds) => currentTerritory,
         AutoDigRunMode.AlternateIslands when currentTerritory == SouthTerritory => NorthTerritory,
         AutoDigRunMode.AlternateIslands when currentTerritory == NorthTerritory => SouthTerritory,
         _ => null
@@ -37,40 +41,142 @@ internal static class AutoDigRunModePolicy
         AutoDigRunMode configuredMode,
         bool? legacyCrossDataCenter,
         bool? legacyReenterCurrentIsland) =>
-        legacyCrossDataCenter == true
-            ? AutoDigRunMode.CrossDataCenter
-            : legacyReenterCurrentIsland == true
-                ? AutoDigRunMode.ReenterCurrentIslandWhenTimeLow
-                : configuredMode;
+        legacyCrossDataCenter == true || legacyReenterCurrentIsland == true
+            ? AutoDigRunMode.ReenterCurrentIslandWhenTimeLow
+            : NormalizeMode(configuredMode);
 }
 
-internal static class CrossDCRoutingPolicy
+internal static class IslandTransferPolicy
 {
-    private const float ForcedTravelThresholdSeconds = 90 * 60;
+    private const float ForcedReenterThresholdSeconds = 90 * 60;
 
-    internal static bool ShouldForceTravel(float? islandTimeLeftSeconds) =>
-        islandTimeLeftSeconds is > 0 and < ForcedTravelThresholdSeconds;
+    internal static bool ShouldForceReenter(float? islandTimeLeftSeconds) =>
+        islandTimeLeftSeconds is > 0 and < ForcedReenterThresholdSeconds;
+}
 
-    internal static CrossDCCandidate? SelectTarget(
-        ushort currentDataCenter,
-        IReadOnlyList<CrossDCCandidate> candidates,
-        bool forceTravel)
+internal readonly record struct OccultTrackerCandidate(
+    long RowID,
+    ushort Datacenter,
+    uint Server,
+    long LastUpdate);
+
+internal static class OccultTrackerDatacenterPolicy
+{
+    internal const byte ChinaRegionID = 5;
+    internal const ushort CanonicalChinaDataCenterID = 101;
+    private static readonly ushort[] ChinaDataCenterIDs = [101, 102, 103, 104];
+
+    internal static bool IsChinaDataCenter(ushort dataCenterID, byte regionID) =>
+        regionID == ChinaRegionID || dataCenterID is 101 or 102 or 103 or 104;
+
+    // Upstream OccultTrackerV3 still keys CN rows by legacy DC IDs (101..104);
+    // merged CN worlds all report under DC 101, so normalize CN writes to 101.
+    internal static ushort NormalizeUploadDataCenter(ushort dataCenterID, byte regionID) =>
+        IsChinaDataCenter(dataCenterID, regionID)
+            ? CanonicalChinaDataCenterID
+            : dataCenterID;
+
+    // Query canonical 101 plus legacy 102..104 (and any future CN DC ID) in one request
+    // so un-updated clients/rows remain readable after the CN datacenter merge.
+    internal static ushort[] GetQueryDataCenters(ushort rawDataCenterID, byte regionID)
     {
-        CrossDCCandidate? best = null;
-        foreach (var candidate in candidates)
+        if (IsChinaDataCenter(rawDataCenterID, regionID))
         {
-            if (candidate.RemainingSeconds is <= 300 or long.MaxValue ||
-                forceTravel && candidate.DataCenter == currentDataCenter ||
-                best is { } currentBest && candidate.RemainingSeconds >= currentBest.RemainingSeconds)
-                continue;
+            if (rawDataCenterID != 0 && Array.IndexOf(ChinaDataCenterIDs, rawDataCenterID) < 0)
+                return [101, 102, 103, 104, rawDataCenterID];
 
-            best = candidate;
+            return [101, 102, 103, 104];
         }
 
-        if (!forceTravel && best?.DataCenter == currentDataCenter)
+        return rawDataCenterID > 0 ? [rawDataCenterID] : [];
+    }
+
+    internal static ushort ResolvePatchDataCenter(ushort rowDataCenterID, ushort uploadDataCenterID) =>
+        rowDataCenterID > 0 ? rowDataCenterID : uploadDataCenterID;
+
+    internal static string? BuildCrowdsourceUrl(
+        string baseUrl,
+        ushort dataCenterID,
+        byte regionID,
+        uint zoneServerID)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) || zoneServerID == 0)
             return null;
 
-        return best;
+        var trimmedBase = baseUrl.TrimEnd('/');
+        var effectiveRegion = regionID > 0
+            ? regionID
+            : IsChinaDataCenter(dataCenterID, 0)
+                ? ChinaRegionID
+                : (byte)0;
+        if (effectiveRegion > 0)
+            return $"{trimmedBase}/region/{effectiveRegion}/instance/{zoneServerID}";
+
+        return dataCenterID > 0
+            ? $"{trimmedBase}/dc/{dataCenterID}/instance/{zoneServerID}"
+            : null;
+    }
+
+    internal static int SelectBestIndex(
+        IReadOnlyList<OccultTrackerCandidate> candidates,
+        long currentRowID,
+        uint preferredServerID,
+        ushort canonicalDataCenterID)
+    {
+        if (candidates.Count == 0)
+            return -1;
+
+        if (currentRowID > 0)
+        {
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i].RowID == currentRowID)
+                    return i;
+            }
+        }
+
+        var bestIndex = 0;
+        for (var i = 1; i < candidates.Count; i++)
+        {
+            if (IsBetterCandidate(
+                    candidates[i],
+                    candidates[bestIndex],
+                    preferredServerID,
+                    canonicalDataCenterID))
+            {
+                bestIndex = i;
+            }
+        }
+
+        return bestIndex;
+    }
+
+    private static bool IsBetterCandidate(
+        OccultTrackerCandidate candidate,
+        OccultTrackerCandidate currentBest,
+        uint preferredServerID,
+        ushort canonicalDataCenterID)
+    {
+        if (preferredServerID > 0)
+        {
+            var candidateServerMatch = candidate.Server == preferredServerID;
+            var bestServerMatch = currentBest.Server == preferredServerID;
+            if (candidateServerMatch != bestServerMatch)
+                return candidateServerMatch;
+        }
+
+        if (canonicalDataCenterID > 0)
+        {
+            var candidateCanonical = candidate.Datacenter == canonicalDataCenterID;
+            var bestCanonical = currentBest.Datacenter == canonicalDataCenterID;
+            if (candidateCanonical != bestCanonical)
+                return candidateCanonical;
+        }
+
+        if (candidate.LastUpdate != currentBest.LastUpdate)
+            return candidate.LastUpdate > currentBest.LastUpdate;
+
+        return candidate.RowID > currentBest.RowID;
     }
 }
 

@@ -45,25 +45,12 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
-    public void CrossDCRoutingForcesAnotherDataCenterWhenIslandTimeIsLow()
+    public void IslandTransferPolicyReentersOnlyWhenIslandTimeIsLow()
     {
-        CrossDCCandidate[] candidates =
-        [
-            new(101, 600),
-            new(102, 900),
-            new(103, 1_200),
-        ];
-
-        Assert.IsNull(CrossDCRoutingPolicy.SelectTarget(101, candidates, false));
-        Assert.AreEqual(
-            new CrossDCCandidate(102, 900),
-            CrossDCRoutingPolicy.SelectTarget(101, candidates, true));
-        Assert.AreEqual(
-            new CrossDCCandidate(101, 600),
-            CrossDCRoutingPolicy.SelectTarget(103, candidates, false));
-        Assert.IsTrue(CrossDCRoutingPolicy.ShouldForceTravel(5_399));
-        Assert.IsFalse(CrossDCRoutingPolicy.ShouldForceTravel(5_400));
-        Assert.IsFalse(CrossDCRoutingPolicy.ShouldForceTravel(null));
+        Assert.IsTrue(IslandTransferPolicy.ShouldForceReenter(5_399));
+        Assert.IsFalse(IslandTransferPolicy.ShouldForceReenter(5_400));
+        Assert.IsFalse(IslandTransferPolicy.ShouldForceReenter(0));
+        Assert.IsFalse(IslandTransferPolicy.ShouldForceReenter(null));
     }
 
     [TestMethod]
@@ -91,10 +78,12 @@ public sealed class PolicyTests
                 AutoDigRunMode.AlternateIslands,
                 AutoDigRunModePolicy.NorthTerritory,
                 null));
-        Assert.IsNull(AutoDigRunModePolicy.SelectIslandDestination(
-            AutoDigRunMode.CrossDataCenter,
+        Assert.AreEqual(
             AutoDigRunModePolicy.SouthTerritory,
-            5_399));
+            AutoDigRunModePolicy.SelectIslandDestination(
+                AutoDigRunMode.CrossDataCenter,
+                AutoDigRunModePolicy.SouthTerritory,
+                5_399));
         Assert.IsNull(AutoDigRunModePolicy.SelectIslandDestination(
             AutoDigRunMode.ReturnToBase,
             AutoDigRunModePolicy.NorthTerritory,
@@ -106,11 +95,14 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
-    public void AutoDigRunModeMigratesLegacySettingsWithoutAmbiguity()
+    public void AutoDigRunModeMigratesLegacyCrossDataCenterToLowTimeReenter()
     {
         Assert.AreEqual(
-            AutoDigRunMode.CrossDataCenter,
-            AutoDigRunModePolicy.ResolveLegacyMode(AutoDigRunMode.ReturnToBase, true, true));
+            AutoDigRunMode.ReenterCurrentIslandWhenTimeLow,
+            AutoDigRunModePolicy.ResolveLegacyMode(AutoDigRunMode.ReturnToBase, true, false));
+        Assert.AreEqual(
+            AutoDigRunMode.ReenterCurrentIslandWhenTimeLow,
+            AutoDigRunModePolicy.ResolveLegacyMode(AutoDigRunMode.CrossDataCenter, null, null));
         Assert.AreEqual(
             AutoDigRunMode.ReenterCurrentIslandWhenTimeLow,
             AutoDigRunModePolicy.ResolveLegacyMode(AutoDigRunMode.ReturnToBase, false, true));
@@ -120,15 +112,67 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
-    public void CrossDCRoutingDoesNotForceAnExpiredCandidate()
+    public void OccultTrackerDatacenterPolicyBridgesMergedChinaClientWithUnupdatedUpstream()
     {
-        CrossDCCandidate[] candidates =
+        Assert.AreEqual((ushort)101, OccultTrackerDatacenterPolicy.NormalizeUploadDataCenter(101, 5));
+        Assert.AreEqual((ushort)101, OccultTrackerDatacenterPolicy.NormalizeUploadDataCenter(103, 5));
+        Assert.AreEqual((ushort)101, OccultTrackerDatacenterPolicy.NormalizeUploadDataCenter(105, 5));
+        Assert.AreEqual((ushort)4, OccultTrackerDatacenterPolicy.NormalizeUploadDataCenter(4, 2));
+
+        CollectionAssert.AreEqual(
+            new ushort[] { 101, 102, 103, 104 },
+            OccultTrackerDatacenterPolicy.GetQueryDataCenters(101, 5));
+        CollectionAssert.AreEqual(
+            new ushort[] { 101, 102, 103, 104, 105 },
+            OccultTrackerDatacenterPolicy.GetQueryDataCenters(105, 5));
+        CollectionAssert.AreEqual(
+            new ushort[] { 4 },
+            OccultTrackerDatacenterPolicy.GetQueryDataCenters(4, 2));
+
+        Assert.AreEqual((ushort)103, OccultTrackerDatacenterPolicy.ResolvePatchDataCenter(103, 101));
+        Assert.AreEqual((ushort)101, OccultTrackerDatacenterPolicy.ResolvePatchDataCenter(0, 101));
+
+        Assert.AreEqual(
+            "https://ce-crowdsource.atmoomen.top/region/5/instance/3080192",
+            OccultTrackerDatacenterPolicy.BuildCrowdsourceUrl(
+                "https://ce-crowdsource.atmoomen.top",
+                101,
+                5,
+                3_080_192));
+        Assert.AreEqual(
+            "https://ce-crowdsource.atmoomen.top/region/5/instance/3080192",
+            OccultTrackerDatacenterPolicy.BuildCrowdsourceUrl(
+                "https://ce-crowdsource.atmoomen.top/",
+                103,
+                0,
+                3_080_192));
+        Assert.AreEqual(
+            "https://ce-crowdsource.atmoomen.top/dc/4/instance/3080192",
+            OccultTrackerDatacenterPolicy.BuildCrowdsourceUrl(
+                "https://ce-crowdsource.atmoomen.top",
+                4,
+                0,
+                3_080_192));
+        Assert.IsNull(OccultTrackerDatacenterPolicy.BuildCrowdsourceUrl(
+            "https://ce-crowdsource.atmoomen.top",
+            101,
+            5,
+            0));
+    }
+
+    [TestMethod]
+    public void OccultTrackerSelectionPrefersBoundRowThenServerThenCanonicalDatacenter()
+    {
+        OccultTrackerCandidate[] candidates =
         [
-            new(101, 600),
-            new(102, 300),
+            new(10, 103, 55, 200),
+            new(11, 101, 56, 300),
+            new(12, 101, 47, 150),
         ];
 
-        Assert.IsNull(CrossDCRoutingPolicy.SelectTarget(101, candidates, true));
+        Assert.AreEqual(0, OccultTrackerDatacenterPolicy.SelectBestIndex(candidates, 10, 47, 101));
+        Assert.AreEqual(2, OccultTrackerDatacenterPolicy.SelectBestIndex(candidates, 0, 47, 101));
+        Assert.AreEqual(1, OccultTrackerDatacenterPolicy.SelectBestIndex(candidates, 0, 0, 101));
     }
 
     [TestMethod]

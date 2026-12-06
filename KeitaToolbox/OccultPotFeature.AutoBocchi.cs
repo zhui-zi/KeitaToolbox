@@ -30,7 +30,7 @@ internal sealed partial class OccultPotFeature
     private void TryEnableBocchiIllegalOnEntry(uint territoryID, int attempt)
     {
         if (!OccultAutoBocchiPolicy.ShouldSchedule(config.EnableBocchiIllegalOnEntry, territoryID) ||
-            GameState.TerritoryType != territoryID)
+            CurrentTerritory != territoryID)
             return;
 
         var bocchiLoaded = Plugin.PluginInterface.InstalledPlugins.Any(plugin =>

@@ -74,7 +74,7 @@ internal sealed partial class OccultPotFeature
             config.EnableAutoDiscardOnEntry,
             territoryID,
             config.AutoDiscardGroupName);
-        if (command == null || GameState.TerritoryType != territoryID)
+        if (command == null || CurrentTerritory != territoryID)
         {
             autoDiscardReadySince = 0;
             return;

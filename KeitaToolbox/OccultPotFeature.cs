@@ -42,7 +42,9 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
+using FFXIVClientStructs.FFXIV.Client.Game.Network;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.Network;
 using OmenTools.Dalamud;
 using OmenTools.Info.Game;
 using OmenTools.Info.Game.Enums;
@@ -200,13 +202,13 @@ internal sealed partial class OccultPotFeature : IDisposable
     private const long BmrAiSuppressionReleaseGraceMS = 500;
     private const string BmrWalkInputSignature = "E8 ?? ?? ?? ?? 80 7B 3E 00 48 8D 3D";
 
-    private volatile bool crossDCQuerying;
-    private readonly AsyncOperationGate crossDCQueryGate = new();
-    private ushort        crossDCTargetDC;
-    private string        crossDCTargetWorld = string.Empty;
-    private uint          crossDCTargetTerritory;
     private bool          crossingDC;
-    private volatile string crossDCReason = string.Empty;
+    private Hook<PacketDispatcher.Delegates.HandleZoneInitPacket>? zoneInitHook;
+    private nint          contentReplyManagerPtr;
+    private int           zoneServerIDOffset;
+    private ushort        lastZoneInitServerID;
+    private ushort        lastZoneInitInstanceID;
+    private uint          lastZoneInitTerritory;
 
     private const uint LureItemID = 2003296;
 
@@ -398,9 +400,10 @@ internal sealed partial class OccultPotFeature : IDisposable
     private bool    lureActive;
     private Vector3 cofferPos = Vector3.Zero;
 
-    private static bool InSouthHorn => GameState.TerritoryType == OccultTerritory;
+    private static uint CurrentTerritory => Plugin.ClientState.TerritoryType;
+    private static bool InSouthHorn => CurrentTerritory == OccultTerritory;
     private static bool InOccultMapZone =>
-        GameState.TerritoryType is OccultTerritory or OccultNorthTerritory;
+        CurrentTerritory is OccultTerritory or OccultNorthTerritory;
     private static bool InOccultFieldZone => InOccultMapZone;
     private static unsafe bool InForkedTower
     {
@@ -463,6 +466,7 @@ internal sealed partial class OccultPotFeature : IDisposable
         showBattleTalkImageHook.Enable();
 
         InitializeBmrMovementBridge();
+        InitializeZoneServerResolver();
 
 
         DService.Instance().Chat.ChatMessage += OnChatMessage;
@@ -504,7 +508,8 @@ internal sealed partial class OccultPotFeature : IDisposable
         Plugin.Scheduler.Cancel(AutoDiscardScheduleGroup);
         Plugin.Scheduler.Cancel(AutoBocchiScheduleGroup);
         trackerSyncGate.Dispose();
-        crossDCQueryGate.Dispose();
+        zoneInitHook?.Dispose();
+        zoneInitHook = null;
         StopPotFateApproach();
         RestoreBmrAiAfterPotFate();
         RestoreSupportJobAfterPotFate();
@@ -872,7 +877,7 @@ internal sealed partial class OccultPotFeature : IDisposable
     private static void ConfigSection(string title)
     {
         ImGui.Spacing();
-        ImGui.TextColored(KnownColor.LightSkyBlue.ToVector4(), title);
+        ImGui.TextColored(Plugin.GetThemeAccentColor(), title);
         ImGui.Separator();
         ImGui.Spacing();
     }
@@ -976,42 +981,36 @@ internal sealed partial class OccultPotFeature : IDisposable
                     config.Save(this);
 
                 ConfigSection("运行模式");
-                var runModeName = config.AutoDigRunMode switch
+                var activeRunMode = AutoDigRunModePolicy.NormalizeMode(config.AutoDigRunMode);
+                if (activeRunMode != config.AutoDigRunMode)
+                    SetAutoDigRunMode(activeRunMode);
+                var runModeName = activeRunMode switch
                 {
                     AutoDigRunMode.ReenterCurrentIslandWhenTimeLow => "低时长重进当前岛",
                     AutoDigRunMode.AlternateIslands                 => "南征 / 北征交替",
-                    AutoDigRunMode.CrossDataCenter                  => "自动跨大区",
                     _                                               => "当前岛待命"
                 };
                 if (ImGui.BeginCombo("挖罐完成后", runModeName))
                 {
-                    if (ImGui.Selectable("当前岛待命", config.AutoDigRunMode == AutoDigRunMode.ReturnToBase))
+                    if (ImGui.Selectable("当前岛待命", activeRunMode == AutoDigRunMode.ReturnToBase))
                         SetAutoDigRunMode(AutoDigRunMode.ReturnToBase);
                     if (ImGui.Selectable(
                             "低时长重进当前岛",
-                            config.AutoDigRunMode == AutoDigRunMode.ReenterCurrentIslandWhenTimeLow))
+                            activeRunMode == AutoDigRunMode.ReenterCurrentIslandWhenTimeLow))
                         SetAutoDigRunMode(AutoDigRunMode.ReenterCurrentIslandWhenTimeLow);
-                    if (ImGui.Selectable("南征 / 北征交替", config.AutoDigRunMode == AutoDigRunMode.AlternateIslands))
+                    if (ImGui.Selectable("南征 / 北征交替", activeRunMode == AutoDigRunMode.AlternateIslands))
                         SetAutoDigRunMode(AutoDigRunMode.AlternateIslands);
-                    if (ImGui.Selectable("自动跨大区", config.AutoDigRunMode == AutoDigRunMode.CrossDataCenter))
-                        SetAutoDigRunMode(AutoDigRunMode.CrossDataCenter);
                     ImGui.EndCombo();
                 }
-                var runModeDescription = config.AutoDigRunMode switch
+                var runModeDescription = activeRunMode switch
                 {
                     AutoDigRunMode.ReenterCurrentIslandWhenTimeLow =>
                         "岛内剩余不足 90 分钟时，退出副本并等待 30 秒后重新进入当前南征或北征；需启用 /pdrfe。",
                     AutoDigRunMode.AlternateIslands =>
-                        "每轮挖罐完成后退出副本并等待 30 秒，再进入另一座岛；南征与北征交替运行，不进行跨大区操作；需启用 /pdrfe。",
-                    AutoDigRunMode.CrossDataCenter =>
-                        "选择刷新最短且 >5 分钟的大区；岛内剩余不足 90 分钟且有可用目标时强制选择其他大区；需启用 /pdrfe 和 /pdr worldtravel；跨区有崩游戏风险。",
+                        "每轮挖罐完成后退出副本并等待 30 秒，再进入另一座岛；南征与北征交替运行；需启用 /pdrfe。",
                     _ => "每轮挖罐完成后返回当前岛起始点并待命。"
                 };
-                Plugin.DrawColoredWrapped(
-                    config.AutoDigRunMode == AutoDigRunMode.CrossDataCenter
-                        ? KnownColor.Orange.ToVector4()
-                        : KnownColor.Gray.ToVector4(),
-                    runModeDescription);
+                Plugin.DrawColoredWrapped(KnownColor.Gray.ToVector4(), runModeDescription);
 
                 ConfigSection("自动寻宝");
                 if (ImGui.Checkbox("宝箱达到数量时自动寻宝", ref config.EnableCofferHunt))
@@ -1184,7 +1183,7 @@ internal sealed partial class OccultPotFeature : IDisposable
                 config.Save(this);
             }
 
-            var exchanges = CurrencyExchangeCatalog.Get(GameState.TerritoryType, config.CurrencyExchangeReward);
+            var exchanges = CurrencyExchangeCatalog.Get(CurrentTerritory, config.CurrencyExchangeReward);
             foreach (var exchange in exchanges)
             {
                 var count = GetCurrencyCount(exchange.CurrencyItemID);
@@ -1729,7 +1728,7 @@ internal sealed partial class OccultPotFeature : IDisposable
             return false;
         }
 
-        if (CurrencyExchangeCatalog.Get(GameState.TerritoryType, config.CurrencyExchangeReward).Count == 0)
+        if (CurrencyExchangeCatalog.Get(CurrentTerritory, config.CurrencyExchangeReward).Count == 0)
         {
             reason = "终极固定剂仅可在新月岛北方海角兑换。";
             return false;
@@ -1756,7 +1755,7 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         if (!CurrencyExchangeLocationPolicy.IsNearInitialAetheryte(
                 localPlayer.Position,
-                GetCofferHuntBasePosition(GameState.TerritoryType)))
+                GetCofferHuntBasePosition(CurrentTerritory)))
         {
             reason = "仅在靠近初始点魔路水晶等待时兑换。";
             return false;
@@ -1805,7 +1804,7 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         var now = Environment.TickCount64;
         var queued = 0;
-        foreach (var exchange in CurrencyExchangeCatalog.Get(GameState.TerritoryType, config.CurrencyExchangeReward))
+        foreach (var exchange in CurrencyExchangeCatalog.Get(CurrentTerritory, config.CurrencyExchangeReward))
         {
             var count = GetCurrencyCount(exchange.CurrencyItemID);
             var retryAfter = automatic &&
@@ -2062,7 +2061,7 @@ internal sealed partial class OccultPotFeature : IDisposable
                 pendingCurrencyPromptLogged = false;
                 currencyExchangeStatus = $"正在建立{request.Spec.CurrencyName}兑换会话…";
                 Plugin.Log.Information(
-                    $"[KeitaToolbox.MagicPot] Started remote currency exchange territory={GameState.TerritoryType}, player={LocalPlayerState.EntityID:X}, event={request.Spec.EventID:X}, currency={request.Spec.CurrencyItemID}, reward={request.Spec.RewardItemID}, quantity={quantity}");
+                    $"[KeitaToolbox.MagicPot] Started remote currency exchange territory={CurrentTerritory}, player={LocalPlayerState.EntityID:X}, event={request.Spec.EventID:X}, currency={request.Spec.CurrencyItemID}, reward={request.Spec.RewardItemID}, quantity={quantity}");
             }
             catch (Exception ex)
             {
@@ -2490,14 +2489,21 @@ internal sealed partial class OccultPotFeature : IDisposable
     private void OpenCrowdsourceTracker()
     {
         var dataCenterID = CurrentDataCenter();
-        var zoneServerID = GameState.ZoneServerID;
-        if (dataCenterID == 0 || zoneServerID == 0)
+        var regionID     = CurrentRegion();
+        var url = TryGetZoneServerInfo(out var zoneServerID, out _)
+            ? OccultTrackerDatacenterPolicy.BuildCrowdsourceUrl(
+                CrowdsourceBaseURL,
+                dataCenterID,
+                regionID,
+                zoneServerID)
+            : null;
+        if (string.IsNullOrEmpty(url))
         {
             NotifyHelper.Instance().NotificationInfo("暂未取得当前副本实例 ID，请稍后再试。");
             return;
         }
 
-        Util.OpenLink($"{CrowdsourceBaseURL}/dc/{dataCenterID}/instance/{zoneServerID}");
+        Util.OpenLink(url);
     }
 
     private unsafe void OpenPotMap(Pot pot)
@@ -2529,7 +2535,7 @@ internal sealed partial class OccultPotFeature : IDisposable
     {
         foreach (var pot in pots)
         {
-            if (pot.TerritoryID == GameState.TerritoryType && pot.FateID == fateID)
+            if (pot.TerritoryID == CurrentTerritory && pot.FateID == fateID)
                 return pot;
         }
 
@@ -2855,7 +2861,7 @@ internal sealed partial class OccultPotFeature : IDisposable
     {
         var participating = IsParticipatingInPotFate();
         var potFateActive = pots.Any(pot =>
-            pot.TerritoryID == GameState.TerritoryType && pot.Alive);
+            pot.TerritoryID == CurrentTerritory && pot.Alive);
         var shouldUseSupportJob = PotFateSupportJobPolicy.ShouldUseSupportJob(
             DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             nextSpawnTime,
@@ -3145,7 +3151,7 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         foreach (var pot in pots)
         {
-            if (pot.TerritoryID != GameState.TerritoryType) continue;
+            if (pot.TerritoryID != CurrentTerritory) continue;
 
             if (pot.DirName == "北")
                 north = pot;
@@ -3264,7 +3270,7 @@ internal sealed partial class OccultPotFeature : IDisposable
 
 
         var activePositions = OccultData.PotPositions(
-            GameState.TerritoryType,
+            CurrentTerritory,
             continuationActive,
             lastPotRegion == PotRegion.South);
         cofferPos = OccultData.NearestInSet(activePositions, playerPos);
@@ -3323,7 +3329,7 @@ internal sealed partial class OccultPotFeature : IDisposable
         var agent = AgentMap.Instance();
         if (agent == null) return;
 
-        var selectedMapID = IsOccultMapForTerritory(GameState.TerritoryType, agent->SelectedMapId)
+        var selectedMapID = IsOccultMapForTerritory(CurrentTerritory, agent->SelectedMapId)
                                 ? agent->SelectedMapId
                                 : agent->CurrentMapId;
         if (markersDirty ||
@@ -3343,19 +3349,19 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         markersDirty    = false;
         placedMarkers   = currentMarkers;
-        placedMapID     = IsOccultMapForTerritory(GameState.TerritoryType, agent->SelectedMapId)
+        placedMapID     = IsOccultMapForTerritory(CurrentTerritory, agent->SelectedMapId)
                               ? agent->SelectedMapId
                               : agent->CurrentMapId;
         placedMiniMapID = agent->CurrentMapId;
 
         if (!InOccultMapZone ||
             currentMarkers == MarkerSet.None ||
-            !IsOccultMapForTerritory(GameState.TerritoryType, placedMapID))
+            !IsOccultMapForTerritory(CurrentTerritory, placedMapID))
             return;
 
         PlaceMapMarkersForMap(agent, placedMapID, addAreaMap: true, addMiniMap: placedMapID == placedMiniMapID);
         if (placedMiniMapID != placedMapID &&
-            IsOccultMapForTerritory(GameState.TerritoryType, placedMiniMapID))
+            IsOccultMapForTerritory(CurrentTerritory, placedMiniMapID))
             PlaceMapMarkersForMap(agent, placedMiniMapID, addAreaMap: false, addMiniMap: true);
     }
 
@@ -3367,36 +3373,36 @@ internal sealed partial class OccultPotFeature : IDisposable
     {
         if (currentMarkers.HasFlag(MarkerSet.BronzeTreasure))
             foreach (var pos in OccultData.TreasurePositions(
-                         GameState.TerritoryType,
+                         CurrentTerritory,
                          mapID,
                          silver: false))
                 AddMarker(agent, pos, IconBronze, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.SilverTreasure))
             foreach (var pos in OccultData.TreasurePositions(
-                         GameState.TerritoryType,
+                         CurrentTerritory,
                          mapID,
                          silver: true))
                 AddMarker(agent, pos, IconSilver, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.NorthPot))
-            foreach (var pos in OccultData.NorthPotPositions(GameState.TerritoryType, mapID))
+            foreach (var pos in OccultData.NorthPotPositions(CurrentTerritory, mapID))
                 AddMarker(agent, pos, IconGoldChest, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.SouthPot))
-            foreach (var pos in OccultData.SouthPotPositions(GameState.TerritoryType, mapID))
+            foreach (var pos in OccultData.SouthPotPositions(CurrentTerritory, mapID))
                 AddMarker(agent, pos, IconGoldChest, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.Reroll))
-            foreach (var pos in OccultData.RerollPositions(GameState.TerritoryType, mapID))
+            foreach (var pos in OccultData.RerollPositions(CurrentTerritory, mapID))
                 AddMarker(agent, pos, IconReroll, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.Bunny))
-            foreach (var pos in OccultData.BunnyPositions(GameState.TerritoryType, mapID))
+            foreach (var pos in OccultData.BunnyPositions(CurrentTerritory, mapID))
                 AddMarker(agent, pos, IconCarrot, addAreaMap, addMiniMap);
 
         if (currentMarkers.HasFlag(MarkerSet.Survey))
-            foreach (var pos in OccultData.SurveyPositions(GameState.TerritoryType, mapID))
+            foreach (var pos in OccultData.SurveyPositions(CurrentTerritory, mapID))
                 AddMarker(agent, pos, IconSurvey, addAreaMap, addMiniMap);
     }
 
@@ -3495,7 +3501,7 @@ internal sealed partial class OccultPotFeature : IDisposable
         var displayedMapID = agent->SelectedMapId == 0
                                  ? agent->CurrentMapId
                                  : agent->SelectedMapId;
-        if (!IsOccultMapForTerritory(GameState.TerritoryType, displayedMapID)) return;
+        if (!IsOccultMapForTerritory(CurrentTerritory, displayedMapID)) return;
 
         var addon = (AtkUnitBase*)RaptureAtkUnitManager.Instance()->GetAddonByName("AreaMap");
         if (addon == null || !addon->IsVisible || addon->RootNode == null) return;
@@ -3596,10 +3602,12 @@ internal sealed partial class OccultPotFeature : IDisposable
         if (DService.Instance().ObjectTable.LocalPlayer is not { } localPlayer) return false;
         if (!TryGetCurrentPots(out var north, out var south)) return false;
 
-        var dcID = localPlayer.CurrentWorld.Value.DataCenter.RowId;
+        var rawDcID  = (ushort)localPlayer.CurrentWorld.Value.DataCenter.RowId;
+        var regionID = CurrentRegion();
+        var dcID     = OccultTrackerDatacenterPolicy.NormalizeUploadDataCenter(rawDcID, regionID);
         if (dcID == 0) return false;
 
-        var territory = GameState.TerritoryType;
+        var territory = CurrentTerritory;
         var fateIDs = territory == OccultTerritory ? SouthHornFateIds : NorthHornFateIds;
         uint fateID    = 0;
         long bestEpoch = 0;
@@ -3616,50 +3624,44 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         if (fateID == 0) return false;
 
+        var queryDcs     = OccultTrackerDatacenterPolicy.GetQueryDataCenters(rawDcID, regionID);
+        var lookupHashes = new string[queryDcs.Length];
+        for (var i = 0; i < queryDcs.Length; i++)
+            lookupHashes[i] = ComputeHash(queryDcs[i], fateID, (int)bestEpoch);
+
+        TryGetZoneServerInfo(out _, out var serverID);
+
         context = new SyncContext
         {
-            Fingerprint   = ComputeHash(dcID, fateID, (int)bestEpoch),
-            Datacenter    = (ushort)dcID,
-            Territory     = territory,
-            Server        = GameState.ZoneServerID,
-            FateID        = fateID,
-            FateTimestamp = (int)bestEpoch,
-            NorthFateID   = north.FateID,
-            SouthFateID   = south.FateID,
-            North         = PotObs.From(north),
-            South         = PotObs.From(south)
+            Fingerprint        = ComputeHash(dcID, fateID, (int)bestEpoch),
+            LookupFingerprints = lookupHashes,
+            Datacenter         = dcID,
+            Territory          = territory,
+            Server             = serverID,
+            FateID             = fateID,
+            FateTimestamp      = (int)bestEpoch,
+            NorthFateID        = north.FateID,
+            SouthFateID        = south.FateID,
+            North              = PotObs.From(north),
+            South              = PotObs.From(south)
         };
         return true;
     }
 
-    private static string ComputeHash(uint dcID, uint fateID, int timestamp)
-    {
-        Span<byte> buffer = stackalloc byte[12];
-        BitConverter.TryWriteBytes(buffer[..4],  dcID);
-        BitConverter.TryWriteBytes(buffer[4..8], fateID);
-        BitConverter.TryWriteBytes(buffer[8..],  timestamp);
-
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(buffer, hash);
-
-        var sb = new StringBuilder(64);
-        foreach (var b in hash)
-            sb.Append(b.ToString("X2"));
-        return sb.ToString();
-    }
 
     private async Task SyncAsync(SyncContext context, long now, AsyncOperationLease lease)
     {
         try
         {
+            var fateFilter = BuildLastFateFilter(context);
             var json = await Client.GetStringAsync(
-                $"{TrackerBaseURL}{TrackerTable}?last_fate=eq.{context.Fingerprint}&territory=eq.{context.Territory}",
+                $"{TrackerBaseURL}{TrackerTable}?{fateFilter}&territory=eq.{context.Territory}",
                 lease.Token);
             var rows = JsonConvert.DeserializeObject<TrackerRow[]>(json);
             if (rows is not { Length: > 0 } && context.Territory == OccultTerritory)
             {
                 var legacyJson = await Client.GetStringAsync(
-                    $"{TrackerBaseURL}{TrackerTable}?last_fate=eq.{context.Fingerprint}&territory=eq.0",
+                    $"{TrackerBaseURL}{TrackerTable}?{fateFilter}&territory=eq.0",
                     lease.Token);
                 rows = JsonConvert.DeserializeObject<TrackerRow[]>(legacyJson);
             }
@@ -3667,7 +3669,7 @@ internal sealed partial class OccultPotFeature : IDisposable
             if (rows is { Length: > 0 })
             {
                 TrackerRow? row = null;
-                if (!trackerSyncGate.TryApply(lease, () => row = SelectTracker(rows))) return;
+                if (!trackerSyncGate.TryApply(lease, () => row = SelectTracker(rows, context))) return;
                 if (row == null) return;
 
                 var shared = ParseSharedPotHistory(row);
@@ -3716,7 +3718,7 @@ internal sealed partial class OccultPotFeature : IDisposable
                 {
                     var createdRows = await CreateRowAsync(context, now, lease);
                     if (createdRows is { Length: > 0 })
-                        trackerSyncGate.TryApply(lease, () => BindTracker(SelectTracker(createdRows)));
+                        trackerSyncGate.TryApply(lease, () => BindTracker(SelectTracker(createdRows, context)));
                 }
             }
             else
@@ -3743,27 +3745,6 @@ internal sealed partial class OccultPotFeature : IDisposable
         }
     }
 
-    private TrackerRow SelectTracker(TrackerRow[] rows)
-    {
-        if (currentTracker is { RowID: > 0 })
-        {
-            foreach (var row in rows)
-            {
-                if (row.RowID == currentTracker.RowID)
-                    return row;
-            }
-        }
-
-        var selected = rows[0];
-        foreach (var row in rows)
-        {
-            if (row.LastUpdate > selected.LastUpdate ||
-                (row.LastUpdate == selected.LastUpdate && row.RowID > selected.RowID))
-                selected = row;
-        }
-
-        return selected;
-    }
 
     private void BindTracker(TrackerRow row)
     {
@@ -3774,19 +3755,6 @@ internal sealed partial class OccultPotFeature : IDisposable
         missingTrackerChecks = 0;
     }
 
-    private static SharedPot[]? ParseSharedPotHistory(TrackerRow row)
-    {
-        if (string.IsNullOrEmpty(row.PotHistory)) return null;
-
-        try
-        {
-            return JsonConvert.DeserializeObject<SharedPot[]>(row.PotHistory);
-        }
-        catch
-        {
-            return null;
-        }
-    }
 
     private void QueueSharedPotHistory(SharedPot[]? shared, SyncContext context)
     {
@@ -3813,8 +3781,13 @@ internal sealed partial class OccultPotFeature : IDisposable
         if (row.RowID <= 0) return;
 
         var potChanged         = false;
-        var fingerprintChanged = !string.Equals(row.LastFateHash, context.Fingerprint, StringComparison.Ordinal);
-        var metadataChanged    = row.Server != context.Server ||
+        var patchDatacenter    = OccultTrackerDatacenterPolicy.ResolvePatchDataCenter(row.Datacenter, context.Datacenter);
+        var patchFingerprint   = patchDatacenter == context.Datacenter
+            ? context.Fingerprint
+            : ComputeHash(patchDatacenter, context.FateID, context.FateTimestamp);
+        var patchServer        = context.Server > 0 ? context.Server : row.Server;
+        var fingerprintChanged = !string.Equals(row.LastFateHash, patchFingerprint, StringComparison.Ordinal);
+        var metadataChanged    = row.Server != patchServer ||
                                  row.Fate != context.FateID ||
                                  row.FateTimestamp != context.FateTimestamp;
         var north              = MergePot(context.NorthFateID, context.North, shared, ref potChanged);
@@ -3823,9 +3796,9 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         var update = new Dictionary<string, object>
         {
-            ["last_fate"]      = context.Fingerprint,
+            ["last_fate"]      = patchFingerprint,
             ["territory"]      = context.Territory,
-            ["server"]         = context.Server,
+            ["server"]         = patchServer,
             ["fate"]           = context.FateID,
             ["fate_timestamp"] = context.FateTimestamp,
             ["last_update"]    = now
@@ -3849,8 +3822,8 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         trackerSyncGate.TryApply(lease, () =>
         {
-            row.LastFateHash  = context.Fingerprint;
-            row.Server        = context.Server;
+            row.LastFateHash  = patchFingerprint;
+            row.Server        = patchServer;
             row.Fate          = context.FateID;
             row.FateTimestamp = context.FateTimestamp;
             row.LastUpdate    = now;
@@ -3938,7 +3911,7 @@ internal sealed partial class OccultPotFeature : IDisposable
             pendingSync = null;
         }
 
-        if (data == null || data.Value.Territory != GameState.TerritoryType) return;
+        if (data == null || data.Value.Territory != CurrentTerritory) return;
         if (!TryGetCurrentPots(out var north, out var south)) return;
 
         MergeSynced(north, data.Value.NorthSpawn, data.Value.NorthSeen);

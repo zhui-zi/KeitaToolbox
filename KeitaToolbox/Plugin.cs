@@ -14,6 +14,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using OmenTools;
+using OmenTools.OmenService;
 
 namespace KeitaToolbox;
 
@@ -71,7 +72,6 @@ public sealed partial class Plugin : IDalamudPlugin
     private VerificationMonitorFeature? verificationMonitorFeature;
     private FashionReportFeature? fashionReportFeature;
     private OutOnALimbFeature? outOnALimbFeature;
-    private KeyboundBrawlerFeature? keyboundBrawlerFeature;
     private PartyAliasFeature? partyAliasFeature;
     private AdventurerPlateFeature? adventurerPlateFeature;
     private bool omenServicesInitialized;
@@ -127,7 +127,14 @@ public sealed partial class Plugin : IDalamudPlugin
         runtimeInitialized = true;
         try
         {
-            DService.Init(PluginInterface, () => new DServiceInitOptions());
+            DService.Init(
+                PluginInterface,
+                () => new DServiceInitOptions()
+                    .Disable<GameState>()
+                    .Disable<AchievementManager>()
+                    .Disable<AetheryteRecordManager>()
+                    .Disable<GameResourceManager>()
+                    .Disable<InstancesManager>());
             omenServicesInitialized = true;
         }
         catch (Exception ex)
@@ -165,9 +172,6 @@ public sealed partial class Plugin : IDalamudPlugin
                 "Out on a Limb automation",
                 () => new OutOnALimbFeature());
         }
-        keyboundBrawlerFeature = CreateFeature(
-            "Keybound Brawler automation",
-            () => new KeyboundBrawlerFeature());
         aeAssistStartupFeature = CreateFeature(
             "AEAssist startup automation",
             () => new AeAssistStartupFeature());
@@ -205,7 +209,6 @@ public sealed partial class Plugin : IDalamudPlugin
 
         DisposeFeature(verificationMonitorFeature, "plugin verification monitor");
         DisposeFeature(outOnALimbFeature, "Out on a Limb automation");
-        DisposeFeature(keyboundBrawlerFeature, "Keybound Brawler automation");
         DisposeFeature(fashionReportFeature, "Fashion Report assistant");
         DisposeFeature(partyAliasFeature, "party name aliases");
         DisposeFeature(adventurerPlateFeature, "adventurer plate inspector");
@@ -257,7 +260,6 @@ public sealed partial class Plugin : IDalamudPlugin
             Scheduler.Update();
             advancedToolsFeature?.UpdateMouseTeleport();
             advancedToolsFeature?.UpdatePartyBuffs();
-            keyboundBrawlerFeature?.Update();
             verificationMonitorFeature?.Update();
             adventurerPlateFeature?.Update();
             CompleteUsageRequest();
@@ -321,7 +323,8 @@ public sealed partial class Plugin : IDalamudPlugin
 
         if (trimmed.Equals("void", StringComparison.OrdinalIgnoreCase))
         {
-            selectedSettingsPage = SettingsPage.MovementAndSystem;
+            selectedSettingsPage = SettingsPage.CharacterAndServices;
+            pendingVoidServicesTab = true;
             windowOpen = true;
             return;
         }

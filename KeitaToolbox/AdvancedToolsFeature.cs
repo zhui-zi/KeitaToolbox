@@ -10,14 +10,13 @@ using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Event;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using OmenTools.Info.Game.Packets.Upstream;
 using LuminaAction = Lumina.Excel.Sheets.Action;
 
 namespace KeitaToolbox;
 
 internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 {
-    private const int DiveTeleportOpcode = 991;
-
     private const string SpeedSignature =
         "40 57 48 83 EC ?? 48 8B F9 48 8B 49 ?? 48 8B 01 FF 90 ?? ?? ?? ?? 48 85 C0 75";
     private const string MovePermissionSignature =
@@ -195,20 +194,9 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     public void RefreshProtectionState() => UpdateHookStates();
 
-    public void DrawMovementAndSystemSettings()
+    public void DrawMovementControlSettings()
     {
-        DrawMovementControlSettings();
-        DrawPartyBuffSettings();
-        DrawActionAndDisplacementSettings();
-        DrawPositionAndExplorationSettings();
-        DrawSystemStateSettings();
-        DrawTeleportSettings();
-        DrawDiagnosticsSettings();
-    }
-
-    private void DrawMovementControlSettings()
-    {
-        if (!ImGui.CollapsingHeader("移动控制"))
+        if (!ImGui.CollapsingHeader("移动控制", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         DrawToggle(
@@ -259,9 +247,30 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
         DrawImmediateSprintSettings();
     }
 
+    public void DrawCombatOffenseSettings()
+    {
+        DrawActionAndDisplacementSettings();
+        ImGui.Spacing();
+        DrawPartyBuffSettings();
+    }
+
+    public void DrawExplorationAndTeleportSettings()
+    {
+        DrawPositionAndExplorationSettings();
+        ImGui.Spacing();
+        DrawTeleportSettings();
+    }
+
+    public void DrawSystemAndDiagnosticsSettings()
+    {
+        DrawSystemStateSettings();
+        ImGui.Spacing();
+        DrawDiagnosticsSettings();
+    }
+
     private void DrawActionAndDisplacementSettings()
     {
-        if (!ImGui.CollapsingHeader("技能距离与强制位移"))
+        if (!ImGui.CollapsingHeader("技能距离与强制位移", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         DrawToggle(
@@ -292,7 +301,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawPositionAndExplorationSettings()
     {
-        if (!ImGui.CollapsingHeader("位置与探索"))
+        if (!ImGui.CollapsingHeader("位置与探索", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         DrawLocalFlightSettings();
@@ -340,7 +349,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawSystemStateSettings()
     {
-        if (!ImGui.CollapsingHeader("系统状态"))
+        if (!ImGui.CollapsingHeader("系统状态", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         DrawHeartbeatSettings();
@@ -348,7 +357,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawTeleportSettings()
     {
-        if (!ImGui.CollapsingHeader("位置传送"))
+        if (!ImGui.CollapsingHeader("位置传送", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         if (ImGui.Button("传送到鼠标位置", new Vector2(-1f, 0f)))
@@ -383,6 +392,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     public void DrawCombatUtilitySettings()
     {
         DrawSurvivalSettings();
+        ImGui.Spacing();
         DrawStatusResistanceSettings();
     }
 
@@ -883,17 +893,24 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
             return;
         }
 
+        var diveOpcode = UpstreamOpcode.DiveStartOpcode;
+        if (diveOpcode <= 0)
+        {
+            Plugin.Chat.PrintError("[Keita 工具箱] 未解析到当前版本的潜水传送 Opcode。");
+            return;
+        }
+
         const int packetSize = 58;
         var packet = Marshal.AllocHGlobal(packetSize);
         try
         {
             new Span<byte>((void*)packet, packetSize).Clear();
-            *(int*)(packet + 0) = DiveTeleportOpcode;
+            *(int*)(packet + 0) = diveOpcode;
             *(int*)(packet + 8) = 56;
             *(float*)(packet + 32) = Plugin.ObjectTable.LocalPlayer?.Rotation ?? 0f;
             *(Vector3*)(packet + 36) = position;
             diveTeleportHook.Original(diveTeleportContext, packet, packet, 1);
-            Debug($"Sent dive teleport to {position}.");
+            Debug($"Sent dive teleport to {position} (opcode={diveOpcode}).");
         }
         catch (Exception ex)
         {

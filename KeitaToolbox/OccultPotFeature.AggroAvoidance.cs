@@ -37,7 +37,7 @@ internal sealed partial class OccultPotFeature
 
     private void BeginNorthHornAggroAvoidance(Vector3 destination)
     {
-        if (GameState.TerritoryType != OccultNorthTerritory ||
+        if (CurrentTerritory != OccultNorthTerritory ||
             DangerZoneHandling != DangerZoneHandlingMode.Ground ||
             undergroundDangerActive)
         {
@@ -80,7 +80,7 @@ internal sealed partial class OccultPotFeature
             return;
 
         if (!autoDigActive ||
-            GameState.TerritoryType != OccultNorthTerritory ||
+            CurrentTerritory != OccultNorthTerritory ||
             DangerZoneHandling != DangerZoneHandlingMode.Ground ||
             undergroundDangerActive ||
             DService.Instance().ObjectTable.LocalPlayer is not { } localPlayer)

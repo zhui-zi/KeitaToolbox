@@ -1,3 +1,6 @@
+using System;
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json;
 
 namespace KeitaToolbox;
@@ -7,6 +10,7 @@ internal sealed partial class OccultPotFeature
     private struct SyncContext
     {
         public string Fingerprint;
+        public string[] LookupFingerprints;
         public ushort Datacenter;
         public uint Territory;
         public uint Server;
@@ -44,6 +48,9 @@ internal sealed partial class OccultPotFeature
 
         [JsonProperty("territory")]
         public uint Territory { get; set; }
+
+        [JsonProperty("datacenter")]
+        public ushort Datacenter { get; set; }
 
         [JsonProperty("tracker_id")]
         public string TrackerID = string.Empty;
@@ -106,5 +113,64 @@ internal sealed partial class OccultPotFeature
             DeathTime = obs.Observed ? obs.Death    : 0,
             LastSeen  = obs.Observed ? obs.LastSeen : -1
         };
+    }
+
+    private static string ComputeHash(uint dcID, uint fateID, int timestamp)
+    {
+        Span<byte> buffer = stackalloc byte[12];
+        BitConverter.TryWriteBytes(buffer[..4],  dcID);
+        BitConverter.TryWriteBytes(buffer[4..8], fateID);
+        BitConverter.TryWriteBytes(buffer[8..],  timestamp);
+
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(buffer, hash);
+
+        var sb = new StringBuilder(64);
+        foreach (var b in hash)
+            sb.Append(b.ToString("X2"));
+        return sb.ToString();
+    }
+
+    private static string BuildLastFateFilter(SyncContext context)
+    {
+        var hashes = context.LookupFingerprints;
+        return hashes is { Length: > 1 }
+            ? $"last_fate=in.({string.Join(',', hashes)})"
+            : $"last_fate=eq.{context.Fingerprint}";
+    }
+
+    private TrackerRow SelectTracker(TrackerRow[] rows, SyncContext context)
+    {
+        var candidates = new OccultTrackerCandidate[rows.Length];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var row = rows[i];
+            candidates[i] = new OccultTrackerCandidate(
+                row.RowID,
+                row.Datacenter,
+                row.Server,
+                row.LastUpdate);
+        }
+
+        var selectedIndex = OccultTrackerDatacenterPolicy.SelectBestIndex(
+            candidates,
+            currentTracker?.RowID ?? 0,
+            context.Server,
+            context.Datacenter);
+        return rows[selectedIndex >= 0 ? selectedIndex : 0];
+    }
+
+    private static SharedPot[]? ParseSharedPotHistory(TrackerRow row)
+    {
+        if (string.IsNullOrEmpty(row.PotHistory)) return null;
+
+        try
+        {
+            return JsonConvert.DeserializeObject<SharedPot[]>(row.PotHistory);
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

@@ -137,7 +137,7 @@ internal sealed partial class OccultPotFeature
         autoDigTask.Abort();
         autoDigActive                 = true;
         cofferHuntActive              = true;
-        cofferHuntTerritory           = GameState.TerritoryType;
+        cofferHuntTerritory           = CurrentTerritory;
         activeCofferHuntExecutor      = CofferHuntExecutor.DailyRoutines;
         drHuntStarted                 = false;
         bocchiHuntStarted             = false;
@@ -185,7 +185,7 @@ internal sealed partial class OccultPotFeature
         if (autoDigTask == null) return;
 
         cofferHuntActive    = true;
-        cofferHuntTerritory = GameState.TerritoryType;
+        cofferHuntTerritory = CurrentTerritory;
         activeCofferHuntExecutor = config.CofferHuntExecutor;
         drHuntStarted       = false;
         bocchiHuntStarted   = false;
@@ -718,7 +718,7 @@ internal sealed partial class OccultPotFeature
     private void EnqueueReturnStandby()
     {
         if (autoDigTask == null) return;
-        var basePosition = GetCofferHuntBasePosition(GameState.TerritoryType);
+        var basePosition = GetCofferHuntBasePosition(CurrentTerritory);
         autoDigTask.Enqueue(() => { EndBocchiReturnSuppression(); UseReturn(); return true; });
         autoDigTask.Enqueue(WaitDrReturnToBase(basePosition, 15000));
         autoDigTask.Enqueue(PlayerReady);

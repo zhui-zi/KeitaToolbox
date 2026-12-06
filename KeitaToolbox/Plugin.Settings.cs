@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
 using Dalamud.Utility;
 
 namespace KeitaToolbox;
@@ -11,18 +12,46 @@ public sealed partial class Plugin
 
     private enum SettingsPage
     {
-        DutyFlow,
-        PartyAndTrade,
-        CharacterAndInterface,
-        MovementAndSystem,
-        CombatAndStatus,
+        DutyAndParty,
+        CharacterAndServices,
         OccultCrescent,
+        Pvp,
         GoldSaucer,
+        Combat,
+        Movement,
         Integrations,
-        About,
+        SystemAndAbout,
     }
 
-    private SettingsPage selectedSettingsPage = SettingsPage.DutyFlow;
+    private SettingsPage selectedSettingsPage = SettingsPage.DutyAndParty;
+    private bool pendingVoidServicesTab;
+    private bool pendingIntegrationSwitcherTab;
+
+    private static float UiScale => MathF.Max(1f, ImGuiHelpers.GlobalScale);
+
+    internal static Vector4 GetThemeAccentColor()
+    {
+        var style = ImGui.GetStyle();
+        var baseColor = style.Colors[(int)ImGuiCol.TabActive];
+        if (baseColor.W < 0.2f)
+            baseColor = style.Colors[(int)ImGuiCol.HeaderActive];
+
+        // Lift dark theme accents slightly so indicator bars and highlights remain crisp.
+        var lift = MathF.Max(0f, 0.65f - MathF.Max(baseColor.X, MathF.Max(baseColor.Y, baseColor.Z)));
+        return new Vector4(
+            Math.Clamp(baseColor.X + lift, 0f, 1f),
+            Math.Clamp(baseColor.Y + lift, 0f, 1f),
+            Math.Clamp(baseColor.Z + lift, 0f, 1f),
+            1f);
+    }
+
+    private static Vector4 GetSecondaryTextColor()
+    {
+        var style = ImGui.GetStyle();
+        var primary = style.Colors[(int)ImGuiCol.Text];
+        var disabled = style.Colors[(int)ImGuiCol.TextDisabled];
+        return Vector4.Lerp(primary, disabled, 0.42f) with { W = MathF.Max(0.78f, primary.W * 0.82f) };
+    }
 
     private void OpenWindow() => windowOpen = true;
 
@@ -37,170 +66,167 @@ public sealed partial class Plugin
         if (!windowOpen)
             return;
 
-        ImGui.SetNextWindowSize(new Vector2(900, 700), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin("Keita 工具箱", ref windowOpen))
+        var scale = UiScale;
+        var version = typeof(Plugin).Assembly.GetName().Version;
+        var title = version == null
+            ? "Keita 工具箱###KeitaToolboxMain"
+            : $"Keita 工具箱  v{version}###KeitaToolboxMain";
+
+        ImGui.SetNextWindowSize(new Vector2(960f * scale, 680f * scale), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(
+            new Vector2(760f * scale, 480f * scale),
+            new Vector2(float.MaxValue, float.MaxValue));
+
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
+        var open = ImGui.Begin(title, ref windowOpen);
+        ImGui.PopStyleVar();
+        if (!open)
         {
             ImGui.End();
             return;
         }
 
-        DrawDisabledWrapped("选择左侧分类查看功能；修改后会立即保存。");
-        ImGui.Separator();
-        ImGui.Spacing();
+        DrawSidebarNavigation(scale);
+        ImGui.SameLine(0f, 0f);
 
-        if (ImGui.BeginChild(
-                "ToolboxSettingsNavigation",
-                new Vector2(190f, 0f),
-                true))
-        {
-            DrawDisabledWrapped("设置分类");
-            ImGui.Separator();
-            ImGui.Spacing();
-            DrawNavigationItem(SettingsPage.DutyFlow, "副本流程");
-            DrawNavigationItem(SettingsPage.PartyAndTrade, "组队与交易");
-            DrawNavigationItem(SettingsPage.CharacterAndInterface, "角色与界面");
-            DrawNavigationItem(SettingsPage.MovementAndSystem, "移动与系统");
-            DrawNavigationItem(SettingsPage.CombatAndStatus, "战斗与状态");
-            DrawNavigationItem(SettingsPage.OccultCrescent, "新月岛");
-            DrawNavigationItem(SettingsPage.GoldSaucer, "金碟游乐场");
-            DrawNavigationItem(SettingsPage.Integrations, "插件联动");
-            ImGui.Spacing();
-            DrawNavigationItem(SettingsPage.About, "关于");
-        }
-        ImGui.EndChild();
+        // Single clean vertical divider between sidebar and content pane.
+        var drawList = ImGui.GetWindowDrawList();
+        var dividerPos = ImGui.GetCursorScreenPos();
+        var dividerHeight = ImGui.GetContentRegionAvail().Y;
+        var borderColor = ImGui.GetColorU32(ImGuiCol.Border);
+        drawList.AddLine(
+            dividerPos,
+            new Vector2(dividerPos.X, dividerPos.Y + dividerHeight),
+            borderColor,
+            1f);
 
-        ImGui.SameLine();
-        if (ImGui.BeginChild("ToolboxSettingsContent", Vector2.Zero, false))
-            DrawSelectedSettingsPage();
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 1f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18f * scale, 14f * scale));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8f * scale, 7f * scale));
+        if (ImGui.BeginChild("ToolboxSettingsContent", Vector2.Zero, false, ImGuiWindowFlags.AlwaysUseWindowPadding))
+            DrawSelectedSettingsPage(scale);
         ImGui.EndChild();
+        ImGui.PopStyleVar(2);
+
         ImGui.End();
     }
 
-    private void DrawNavigationItem(SettingsPage page, string label)
+    private void DrawSidebarNavigation(float scale)
     {
-        if (ImGui.Selectable(label, selectedSettingsPage == page))
-            selectedSettingsPage = page;
+        var sidebarWidth = MathF.Round(188f * scale);
+        var windowBg = ImGui.GetStyle().Colors[(int)ImGuiCol.WindowBg];
+        var sidebarBg = new Vector4(
+            Math.Clamp(windowBg.X * 0.84f, 0f, 1f),
+            Math.Clamp(windowBg.Y * 0.84f, 0f, 1f),
+            Math.Clamp(windowBg.Z * 0.84f, 0f, 1f),
+            Math.Clamp(windowBg.W + 0.08f, 0.92f, 1f));
+
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, sidebarBg);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, 12f * scale));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6f * scale, 3f * scale));
+        if (ImGui.BeginChild(
+                "ToolboxSettingsNavigation",
+                new Vector2(sidebarWidth, 0f),
+                false,
+                ImGuiWindowFlags.AlwaysUseWindowPadding))
+        {
+            DrawNavigationGroup("日常与社交", first: true, scale);
+            DrawNavigationItem(SettingsPage.DutyAndParty, "副本与组队", scale);
+            DrawNavigationItem(SettingsPage.CharacterAndServices, "角色与虚空服务", scale);
+
+            DrawNavigationGroup("玩法专题", first: false, scale);
+            DrawNavigationItem(SettingsPage.OccultCrescent, "新月岛", scale);
+            DrawNavigationItem(SettingsPage.Pvp, "PvP 与战场", scale);
+            DrawNavigationItem(SettingsPage.GoldSaucer, "金碟游乐场", scale);
+
+            DrawNavigationGroup("战斗与移动", first: false, scale);
+            DrawNavigationItem(SettingsPage.Combat, "战斗辅助", scale);
+            DrawNavigationItem(SettingsPage.Movement, "移动与传送", scale);
+
+            DrawNavigationGroup("生态与系统", first: false, scale);
+            DrawNavigationItem(SettingsPage.Integrations, "插件联动与验证", scale);
+            DrawNavigationItem(SettingsPage.SystemAndAbout, "系统与关于", scale);
+
+            ImGui.Dummy(new Vector2(0f, 10f * scale));
+            ImGui.Separator();
+            ImGui.Dummy(new Vector2(0f, 4f * scale));
+            DrawDisabledWrapped("所有修改均自动保存");
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor();
     }
 
-    private void DrawSelectedSettingsPage()
+    private static void DrawNavigationGroup(string label, bool first, float scale)
     {
-        var (title, description) = GetPageInfo(selectedSettingsPage);
-        ImGui.TextUnformatted(title);
-        DrawDisabledWrapped(description);
-        ImGui.Separator();
-        ImGui.Spacing();
-
-        switch (selectedSettingsPage)
+        if (!first)
         {
-            case SettingsPage.DutyFlow:
-                basicFeatures?.DrawCommenceSettings();
-                if (autoTreasureOpenFeature == null)
-                    DrawUnavailable("自动开箱");
-                else
-                    autoTreasureOpenFeature.DrawSettings();
-                autoLeaveFeature?.DrawSettings();
-                basicFeatures?.DrawAnnouncementSettings();
-                break;
-            case SettingsPage.PartyAndTrade:
-                autoInviteFeature?.DrawSettings();
-                basicFeatures?.DrawPartyFinderSettings();
-                if (autoRefuseTradeFeature == null)
-                    DrawUnavailable("自动拒绝交易");
-                else
-                    autoRefuseTradeFeature.DrawSettings();
-                if (voidAetherFeature == null)
-                    DrawUnavailable("储物与商店服务");
-                else
-                    voidAetherFeature.DrawPartyAndTradeSettings();
-                break;
-            case SettingsPage.CharacterAndInterface:
-                DrawFloatingButtonSettings();
-                if (partyAliasFeature == null)
-                    DrawUnavailable("小队姓名伪装");
-                else
-                    partyAliasFeature.DrawSettings();
-                adventurerPlateFeature?.DrawSettings();
-                if (mapGearsetFeature == null)
-                    DrawUnavailable("按地图自动切换套装");
-                else
-                    mapGearsetFeature.DrawSettings();
-                if (portraitFeature == null)
-                    DrawUnavailable("肖像与装备套装同步");
-                else
-                    portraitFeature.DrawSettings();
-                basicFeatures?.DrawImeSettings();
-                if (voidAetherFeature == null)
-                    DrawUnavailable("装备与雇员服务");
-                else
-                    voidAetherFeature.DrawCharacterAndInterfaceSettings();
-                break;
-            case SettingsPage.MovementAndSystem:
-                if (voidAetherFeature == null)
-                    DrawUnavailable("水晶共鸣与风脉解锁");
-                else
-                    voidAetherFeature.DrawMovementAndSystemSettings();
-                if (!DrawProtectedFeatureGate())
-                    break;
-                if (advancedToolsFeature == null)
-                    DrawUnavailable("移动与系统设置");
-                else
-                    advancedToolsFeature.DrawMovementAndSystemSettings();
-                break;
-            case SettingsPage.CombatAndStatus:
-                if (voidAetherFeature == null)
-                    DrawBattlefieldFallbackSettings();
-                else
-                    voidAetherFeature.DrawCombatAndStatusSettings();
-                if (!DrawProtectedFeatureGate())
-                    break;
-                DrawInstantReturnSettings();
-                if (advancedToolsFeature == null)
-                    DrawUnavailable("战斗与状态设置");
-                else
-                    advancedToolsFeature.DrawCombatUtilitySettings();
-                break;
-            case SettingsPage.OccultCrescent:
-                if (occultPotFeature == null)
-                    DrawUnavailable("魔法罐助手");
-                else
-                    occultPotFeature.DrawSettings();
-                break;
-            case SettingsPage.GoldSaucer:
-                if (outOnALimbFeature == null)
-                    DrawUnavailable("自动游玩孤树无援");
-                else
-                    outOnALimbFeature.DrawSettings();
-                keyboundBrawlerFeature?.DrawSettings();
-                if (fashionReportFeature == null)
-                    DrawUnavailable("时尚品鉴助手");
-                else
-                    fashionReportFeature.DrawSettings();
-                break;
-            case SettingsPage.Integrations:
-                if (aeAssistStartupFeature == null)
-                    DrawUnavailable("AEAssist 启动自动化");
-                else
-                    aeAssistStartupFeature.DrawSettings();
-                basicFeatures?.DrawBmraiSettings();
-                basicFeatures?.DrawPluginSwitcherSettings();
-                if (verificationMonitorFeature == null)
-                {
-                    DrawUnavailable("插件验证监控");
-                }
-                else if (ImGui.CollapsingHeader("插件验证监控"))
-                {
-                    verificationMonitorFeature.DrawSettings();
-                }
-                break;
-            case SettingsPage.About:
-                DrawAboutPage();
-                break;
+            ImGui.Dummy(new Vector2(0f, 8f * scale));
+            var drawList = ImGui.GetWindowDrawList();
+            var start = ImGui.GetCursorScreenPos();
+            var width = ImGui.GetContentRegionAvail().X;
+            var lineColor = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.08f));
+            drawList.AddLine(start, new Vector2(start.X + width, start.Y), lineColor, 1f);
+            ImGui.Dummy(new Vector2(0f, 6f * scale));
         }
+
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 4f * scale);
+        ImGui.TextColored(GetSecondaryTextColor(), label);
+        ImGui.Dummy(new Vector2(0f, 2f * scale));
+    }
+
+    private void DrawNavigationItem(SettingsPage page, string label, float scale)
+    {
+        var selected = selectedSettingsPage == page;
+        var rowHeight = ImGui.GetFrameHeight() + 6f * scale;
+        var availWidth = ImGui.GetContentRegionAvail().X;
+        var pos = ImGui.GetCursorScreenPos();
+        var end = new Vector2(pos.X + availWidth, pos.Y + rowHeight);
+
+        if (ImGui.InvisibleButton($"###NavItem_{page}", new Vector2(availWidth, rowHeight)))
+            selectedSettingsPage = page;
+
+        var hovered = ImGui.IsItemHovered();
+        var drawList = ImGui.GetWindowDrawList();
+        var accent = GetThemeAccentColor();
+        var rounding = 5f * scale;
+
+        if (selected)
+        {
+            var fill = new Vector4(accent.X, accent.Y, accent.Z, 0.24f);
+            drawList.AddRectFilled(pos, end, ImGui.GetColorU32(fill), rounding);
+            var barWidth = 3.5f * scale;
+            drawList.AddRectFilled(
+                new Vector2(pos.X, pos.Y + 4f * scale),
+                new Vector2(pos.X + barWidth, end.Y - 4f * scale),
+                ImGui.GetColorU32(accent),
+                2f * scale);
+        }
+        else if (hovered)
+        {
+            drawList.AddRectFilled(
+                pos,
+                end,
+                ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.07f)),
+                rounding);
+        }
+
+        var textColor = selected
+            ? new Vector4(1f, 1f, 1f, 1f)
+            : hovered
+                ? ImGui.GetStyle().Colors[(int)ImGuiCol.Text]
+                : Vector4.Lerp(ImGui.GetStyle().Colors[(int)ImGuiCol.Text], GetSecondaryTextColor(), 0.22f);
+        var textSize = ImGui.CalcTextSize(label);
+        var textPos = new Vector2(
+            pos.X + 12f * scale,
+            pos.Y + MathF.Round((rowHeight - textSize.Y) * 0.5f));
+        drawList.AddText(textPos, ImGui.GetColorU32(textColor), label);
     }
 
     private void DrawDisclaimerWindow()
     {
-        ImGui.SetNextWindowSize(new Vector2(620f, 390f), ImGuiCond.FirstUseEver);
+        var scale = UiScale;
+        ImGui.SetNextWindowSize(new Vector2(620f * scale, 390f * scale), ImGuiCond.FirstUseEver);
         if (!ImGui.Begin(
                 "Keita 工具箱使用须知###KeitaToolboxDisclaimer",
                 ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
@@ -208,7 +234,7 @@ public sealed partial class Plugin
             ImGui.End();
             return;
         }
-        ImGui.TextUnformatted("免责声明");
+        ImGui.TextColored(GetThemeAccentColor(), "免责声明");
         ImGui.Separator();
         ImGui.Spacing();
         DrawWrapped(
@@ -226,7 +252,7 @@ public sealed partial class Plugin
         ImGui.Spacing();
         DrawWrapped("点击“同意并继续”即表示你已阅读、理解并接受以上内容。");
         ImGui.Spacing();
-        var buttonWidth = 160f;
+        var buttonWidth = 160f * scale;
         ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), (ImGui.GetWindowWidth() - buttonWidth) / 2f));
         if (ImGui.Button("同意并继续", new Vector2(buttonWidth, 0f)))
         {
@@ -236,24 +262,6 @@ public sealed partial class Plugin
             windowOpen = true;
         }
         ImGui.End();
-    }
-    private static void DrawAboutPage()
-    {
-        if (ImGui.CollapsingHeader("项目"))
-            DrawProjectLink();
-
-        ImGui.Spacing();
-        if (ImGui.CollapsingHeader("免责声明"))
-        {
-            DrawWrapped(
-                "本插件按“原样”提供，不作任何明示或默示保证。使用者自行承担使用第三方插件及相关功能的全部风险，作者及贡献者不对由此产生的任何索赔、损害或其他责任负责。");
-        }
-
-        ImGui.Spacing();
-        if (ImGui.CollapsingHeader("开源许可"))
-        {
-            DrawWrapped("KeitaToolbox 源代码采用 MIT License 开源，随附的第三方组件适用其各自的许可证。完整许可文本见项目仓库中的 LICENSE 文件。");
-        }
     }
 
     private static void DrawProjectLink()
@@ -287,7 +295,7 @@ public sealed partial class Plugin
     {
         var wrapPosition = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X;
         ImGui.PushTextWrapPos(wrapPosition);
-        ImGui.TextDisabled(PreservePhraseSpacing(text));
+        ImGui.TextColored(GetSecondaryTextColor(), PreservePhraseSpacing(text));
         ImGui.PopTextWrapPos();
     }
 
@@ -305,44 +313,18 @@ public sealed partial class Plugin
     private static string PreservePhraseSpacing(string text) =>
         text.Contains(' ') ? text.Replace(' ', '\u00a0') : text;
 
-    private static void DrawFloatingButtonSettings()
-    {
-        if (!ImGui.CollapsingHeader("工具箱入口"))
-            return;
-
-        DrawFeatureToggle(
-            "常驻悬浮按钮",
-            Config.Interface.ShowFloatingButton,
-            value => Config.Interface.ShowFloatingButton = value);
-        DrawHelpWithCommand("使用插件图标显示；左键打开设置，右键拖动位置。", "/ktb");
-    }
-
-    private void DrawBattlefieldFallbackSettings()
-    {
-        if (!ImGui.CollapsingHeader("PVP"))
-            return;
-
-        if (advancedToolsFeature == null)
-            DrawUnavailable("远程摸点");
-        else
-            advancedToolsFeature.DrawFrontlineRemoteInteractionSettings();
-
-        ImGui.Separator();
-        DrawUnavailable("战场点位");
-    }
-
     private bool DrawProtectedFeatureGate()
     {
         if (!PasswordProtectionEnabled || Config.ProtectedFeaturesUnlocked)
             return true;
 
         CompleteUnlockRequest();
-        if (!ImGui.CollapsingHeader("高级功能解锁"))
+        if (!ImGui.CollapsingHeader("高级功能解锁", ImGuiTreeNodeFlags.DefaultOpen))
             return false;
 
         DrawWrapped(
             "首次输入工具箱密码即可解锁本机的受保护功能，后续无需再次输入。");
-        ImGui.SetNextItemWidth(300f);
+        ImGui.SetNextItemWidth(300f * UiScale);
         var submitted = ImGui.InputText(
             "密码",
             ref protectedPassword,
@@ -368,21 +350,6 @@ public sealed partial class Plugin
         }
 
         return ProtectedFeaturesUnlocked;
-    }
-
-    private static void DrawInstantReturnSettings()
-    {
-        if (!ImGui.CollapsingHeader("即刻返回"))
-            return;
-
-        DrawFeatureToggle(
-            "即刻返回",
-            Config.Features.InstantReturn,
-            value => Config.Features.InstantReturn = value);
-        DrawHelpWithCommand("立即执行返回命令。", "/ktb return");
-
-        if (ImGui.Button("立即返回"))
-            ExecuteInstantReturn();
     }
 
     private static void DrawUnavailable(string name) =>

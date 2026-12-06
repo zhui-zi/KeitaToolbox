@@ -63,7 +63,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
         new(
             "Kodakku Assist",
             "KodakkuAssist",
-            ReaderKind.NekoVerifier,
+            ReaderKind.KodakkuAssist,
             "Kodakku_Bot",
             "discord://-/users/1294534980499804202",
             "https://discord.com/users/1294534980499804202"),
@@ -388,6 +388,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
             {
                 ReaderKind.DailyRoutines => ReadDailyRoutines(assembly),
                 ReaderKind.NekoVerifier => ReadNekoVerifier(assembly),
+                ReaderKind.KodakkuAssist => ReadKodakkuAssist(assembly),
                 ReaderKind.OmniToolbox => ReadOmniToolbox(assembly, exposedPlugin),
                 _ => null,
             };
@@ -579,6 +580,57 @@ internal sealed class VerificationMonitorFeature : IDisposable
             : null;
     }
 
+    private static ExpiryReadResult? ReadKodakkuAssist(Assembly assembly)
+    {
+        var authManager = assembly.GetType("KodakkuAssist.Module.Verify.AuthManager", false);
+        if (authManager == null)
+            return ReadNekoVerifier(assembly);
+
+        var flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var expiries = new List<DateTimeOffset>();
+
+        if (TryGetStaticPropertyValue(authManager, "ExpiresAt", flags) is long expiresAt &&
+            expiresAt > 0 &&
+            TryFromUnixTimeSeconds(expiresAt) is { } authExpiry)
+        {
+            expiries.Add(authExpiry);
+        }
+        else if (TryGetStaticPropertyValue(authManager, "ExpireTime", flags) is DateTime expireTime &&
+                 expireTime.Year >= 2000)
+        {
+            expiries.Add(ToDateTimeOffset(expireTime));
+        }
+
+        var offlineCode = assembly.GetType("KodakkuAssist.Module.Verify.OfflineCode", false);
+        if (offlineCode != null &&
+            TryGetStaticPropertyValue(offlineCode, "Active", flags) as bool? == true &&
+            TryGetStaticPropertyValue(offlineCode, "ExpiresAt", flags) is long offlineExpiresAt &&
+            offlineExpiresAt > 0 &&
+            TryFromUnixTimeSeconds(offlineExpiresAt) is { } offlineExpiry)
+        {
+            expiries.Add(offlineExpiry);
+        }
+
+        if (expiries.Count > 0)
+        {
+            var expiry = expiries.Max();
+            return expiry.Year >= DateTimeOffset.Now.Year + 20
+                ? new ExpiryReadResult(null, IsIndefinite: true)
+                : new ExpiryReadResult(expiry);
+        }
+
+        var isAuthorized = TryGetStaticPropertyValue(authManager, "Authorized", flags) as bool?;
+        if (isAuthorized == true)
+            return new ExpiryReadResult(null, IsValidWithoutExpiry: true);
+
+        var isLive = TryGetStaticPropertyValue(authManager, "Live", flags) as bool?;
+        var registerError = TryGetStaticPropertyValue(authManager, "RegisterError", flags) as string;
+        if (isLive == false && !string.IsNullOrEmpty(registerError))
+            return new ExpiryReadResult(null, IsServiceUnavailable: true);
+
+        return null;
+    }
+
     private static ExpiryReadResult? ReadNekoVerifier(Assembly assembly)
     {
         var candidates = new List<NekoCandidate>();
@@ -698,14 +750,17 @@ internal sealed class VerificationMonitorFeature : IDisposable
         if (!entry.Shown)
             return;
 
-        var hasExpired = visibleStates.Any(state =>
+        var activeStates = visibleStates
+            .Where(state => state.Status != VerificationStatus.NotLoaded)
+            .ToArray();
+        var hasExpired = activeStates.Any(state =>
             (state.Status is VerificationStatus.Known or VerificationStatus.Cached) &&
             state.ExpiresAt <= now);
-        var hasWarning = visibleStates.Any(state =>
+        var hasWarning = activeStates.Any(state =>
             (state.Status is VerificationStatus.Known or VerificationStatus.Cached) &&
             state.ExpiresAt > now &&
             state.ExpiresAt - now <= WarningThreshold);
-        var allHealthy = visibleStates.Length > 0 && visibleStates.All(state =>
+        var allHealthy = activeStates.Length > 0 && activeStates.All(state =>
             state.Status is VerificationStatus.ValidWithoutExpiry or
                 VerificationStatus.Indefinite ||
             (state.Status is VerificationStatus.Known or VerificationStatus.Cached) &&
@@ -990,6 +1045,33 @@ internal sealed class VerificationMonitorFeature : IDisposable
         }
     }
 
+    private static object? TryGetStaticPropertyValue(
+        Type type,
+        string propertyName,
+        BindingFlags flags)
+    {
+        try
+        {
+            return type.GetProperty(propertyName, flags)?.GetValue(null);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset? TryFromUnixTimeSeconds(long unixSeconds)
+    {
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
     private static DateTime? TryGetStaticDateTime(FieldInfo field)
     {
         try
@@ -1040,6 +1122,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
     {
         DailyRoutines,
         NekoVerifier,
+        KodakkuAssist,
         OmniToolbox,
     }
 

@@ -40,7 +40,9 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
+using FFXIVClientStructs.FFXIV.Client.Game.Network;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.Network;
 using OmenTools.Dalamud;
 using OmenTools.Info.Game;
 using OmenTools.Info.Game.Enums;
@@ -61,7 +63,7 @@ internal sealed partial class OccultPotFeature
 
     private void SetAutoDigRunMode(AutoDigRunMode mode)
     {
-        config.AutoDigRunMode = mode;
+        config.AutoDigRunMode = AutoDigRunModePolicy.NormalizeMode(mode);
         config.Save(this);
     }
 
@@ -160,7 +162,7 @@ internal sealed partial class OccultPotFeature
         if (autoDigActive)
         {
 
-            if (autoDigStatus.StartsWith("前往") || autoDigStatus.StartsWith("跨区") ||
+            if (autoDigStatus.StartsWith("前往") || autoDigStatus.StartsWith("换岛") ||
                 (autoDigDying && deathReturnStarted))
                 ClickSelectYesno();
 
@@ -573,9 +575,8 @@ internal sealed partial class OccultPotFeature
         {
             if (!HasLure())
             {
-                autoDigStatus = config.AutoDigRunMode switch
+                autoDigStatus = AutoDigRunModePolicy.NormalizeMode(config.AutoDigRunMode) switch
                 {
-                    AutoDigRunMode.CrossDataCenter  => "未获得撒娇罐，准备跨区",
                     AutoDigRunMode.AlternateIslands => "未获得撒娇罐，准备切换南北岛",
                     _                               => "未获得撒娇罐，结束本轮"
                 };
@@ -595,7 +596,7 @@ internal sealed partial class OccultPotFeature
     {
         if (autoDigTask == null) return;
 
-        var territory = autoDigTarget?.TerritoryID ?? GameState.TerritoryType;
+        var territory = autoDigTarget?.TerritoryID ?? CurrentTerritory;
         var regionKey = continuation ? "R" : autoDigTarget?.DirName == "南" ? "S" : "N";
         digDirection = string.Empty;
         awaitingDirection = false;
@@ -854,7 +855,7 @@ internal sealed partial class OccultPotFeature
 
         autoDigCofferPositions = positions[index..];
 
-        var territory = autoDigTarget?.TerritoryID ?? GameState.TerritoryType;
+        var territory = autoDigTarget?.TerritoryID ?? CurrentTerritory;
         var dangerPosition = IsDangerPosition(territory, regionKey, direction, positions[index]) ||
                              territory == OccultNorthTerritory && regionKey == "R";
         if (dangerPosition)
@@ -961,7 +962,7 @@ internal sealed partial class OccultPotFeature
             {
                 if (!HasLure())
                     EnqueueFinish();
-                else if ((autoDigTarget?.TerritoryID ?? GameState.TerritoryType) == OccultNorthTerritory)
+                else if ((autoDigTarget?.TerritoryID ?? CurrentTerritory) == OccultNorthTerritory)
                 {
                     if (DangerZoneHandling is DangerZoneHandlingMode.Ground or DangerZoneHandlingMode.Underground)
                     {
@@ -989,19 +990,13 @@ internal sealed partial class OccultPotFeature
         awaitingDirection = false;
         ResetAutoDigCandidateSearch();
 
-        var targetTerritory = autoDigTarget?.TerritoryID ?? GameState.TerritoryType;
+        var targetTerritory = autoDigTarget?.TerritoryID ?? CurrentTerritory;
         autoDigTask.Enqueue(() => { EndUndergroundDangerMode(); return true; });
 
-        if (config.AutoDigRunMode == AutoDigRunMode.CrossDataCenter)
-        {
-            autoDigTask.Enqueue(() => { autoDigStatus = "查询跨区"; StartCrossDCQuery(targetTerritory); return true; });
-            autoDigTask.Enqueue(WaitCrossDCQuery(15000));
-            autoDigTask.Enqueue(EnqueueCrossDCOrStay);
-        }
-        else if (AutoDigRunModePolicy.SelectIslandDestination(
-                     config.AutoDigRunMode,
-                     targetTerritory,
-                     GetIslandTimeLeftSeconds()) is { } destinationTerritory)
+        if (AutoDigRunModePolicy.SelectIslandDestination(
+                config.AutoDigRunMode,
+                targetTerritory,
+                GetIslandTimeLeftSeconds()) is { } destinationTerritory)
         {
             autoDigTask.Enqueue(() => EnqueueIslandTransfer(targetTerritory, destinationTerritory));
         }
@@ -1032,7 +1027,7 @@ internal sealed partial class OccultPotFeature
         autoDigTask.Enqueue(WaitZone(sourceTerritory, false, 20000));
         autoDigTask.Enqueue(() =>
         {
-            if (GameState.TerritoryType == sourceTerritory)
+            if (CurrentTerritory == sourceTerritory)
                 return FailIslandTransfer("退出新月岛失败，已停止自动换岛");
 
             autoDigStatus = "换岛：等待 30 秒";
@@ -1049,7 +1044,7 @@ internal sealed partial class OccultPotFeature
         autoDigTask.Enqueue(WaitZone(destinationTerritory, true, 60000));
         autoDigTask.Enqueue(() =>
         {
-            if (GameState.TerritoryType != destinationTerritory)
+            if (CurrentTerritory != destinationTerritory)
                 return FailIslandTransfer(alternating
                     ? $"进入{destinationName}超时，已停止自动换岛"
                     : "重新进入新月岛超时，已停止自动换岛");
@@ -1093,182 +1088,82 @@ internal sealed partial class OccultPotFeature
 
 
 
-    private bool EnqueueCrossDCOrStay()
-    {
-        if (autoDigTask == null) return true;
+    private const string ContentReplyManagerSignature =
+        "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 83 C4";
 
-        if (crossDCTargetDC == 0 || string.IsNullOrEmpty(crossDCTargetWorld))
-        {
+    private const string ZoneServerIDOffsetSignature =
+        "0F 11 83 ?? ?? ?? ?? 0F 10 4F ?? 0F 11 8B ?? ?? ?? ?? 0F 10 47 ?? 0F 11 83 ?? ?? ?? ?? 0F 10 4F ?? 0F 11 8B ?? ?? ?? ?? 0F 10 47 ?? 0F 11 83 ?? ?? ?? ?? 0F 10 4F ?? 0F 11 8B ?? ?? ?? ?? 0F 10 47 ?? 0F 11 83 ?? ?? ?? ?? 0F 10 4F";
 
-            var reason = string.IsNullOrEmpty(crossDCReason) ? "无更优大区" : crossDCReason;
-            autoDigStatus = $"未跨区: {reason}";
-            NotifyHelper.Instance().NotificationInfo($"自动跨区未执行: {reason}");
-            if (config.SendTTS) Speak("未跨区");
-            autoDigTask.Enqueue(() => { EndBocchiReturnSuppression(); return BocchiOn(); });
-            autoDigTask.Enqueue(() => { FinishAutoDig(); return true; });
-            return true;
-        }
-
-        var world = crossDCTargetWorld;
-        var territory = crossDCTargetTerritory;
-        var entryCommand = territory == OccultNorthTerritory ? "/pdrfe ocn" : "/pdrfe ocs";
-        autoDigStatus = $"跨区 → {world}";
-        crossingDC    = true;
-        NotifyHelper.Instance().NotificationInfo($"自动跨区 → {world} ({crossDCReason})");
-
-
-        autoDigTask.Enqueue(() => SendCommand("/pdr leaveduty"));
-        autoDigTask.Enqueue(WaitZone(territory, false, 20000));
-        autoDigTask.DelayNext(3000);
-        autoDigTask.Enqueue(PlayerReady);
-
-
-        autoDigTask.Enqueue(() => SendCommand($"/pdr worldtravel {world}"));
-        autoDigTask.DelayNext(15000);
-        autoDigTask.Enqueue(PlayerReady);
-        autoDigTask.DelayNext(3000);
-
-
-        autoDigTask.Enqueue(() => SendCommand(entryCommand));
-        autoDigTask.Enqueue(WaitZone(territory, true, 60000));
-        autoDigTask.DelayNext(3000);
-
-        autoDigTask.Enqueue(() =>
-        {
-            crossingDC = false;
-            EndBocchiReturnSuppression();
-            BocchiOn();
-            FinishAutoDig();
-            return true;
-        });
-
-        return true;
-    }
-
-    private void StartCrossDCQuery(uint territory)
-    {
-        var lease = crossDCQueryGate.Begin();
-        crossDCQuerying    = true;
-        crossDCTargetDC    = 0;
-        crossDCTargetWorld = string.Empty;
-        crossDCTargetTerritory = territory;
-        crossDCReason      = "查询中…";
-        var islandTimeLeft = GetIslandTimeLeftSeconds();
-        var forceTravel = CrossDCRoutingPolicy.ShouldForceTravel(islandTimeLeft);
-        _ = CrossDCQueryAsync(territory, forceTravel, islandTimeLeft, lease);
-    }
-
-
-    private Func<bool?> WaitCrossDCQuery(int timeoutMs)
-    {
-        long deadline = 0;
-        return () =>
-        {
-            if (deadline == 0) deadline = Environment.TickCount64 + timeoutMs;
-            if (!crossDCQuerying) return true;
-            if (Environment.TickCount64 >= deadline)
-            {
-                CancelCrossDCQuery("查询超时");
-                return true;
-            }
-            return false;
-        };
-    }
-
-    private async Task CrossDCQueryAsync(
-        uint territory,
-        bool forceTravel,
-        float? islandTimeLeft,
-        AsyncOperationLease lease)
+    private unsafe void InitializeZoneServerResolver()
     {
         try
         {
-            var currentDC           = CurrentDataCenter();
-            var (homeDC, homeWorld) = HomeInfo();
-            var json = await Client.GetStringAsync(
-                $"{TrackerBaseURL}{TrackerTable}?territory=eq.{territory}&datacenter=in.(101,102,103,104)&select=datacenter,pot_history,last_update&order=last_update.desc&limit=60",
-                lease.Token);
-            var rows = JsonConvert.DeserializeObject<CrossDCRow[]>(json);
-            if (rows == null)
+            var sigScanner = DService.Instance().SigScanner;
+            if (sigScanner.TryGetStaticAddressFromSig(ContentReplyManagerSignature, out var managerPtr) &&
+                sigScanner.TryScanText(ZoneServerIDOffsetSignature, out var offsetInstruction))
             {
-                PublishCrossDCQuery(lease, new(0, string.Empty, "查询无数据(rows=null)"));
-                return;
-            }
-
-            var now  = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var seen = new HashSet<ushort>();
-            var candidates = new List<CrossDCCandidate>();
-
-            foreach (var row in rows)
-            {
-                var dc = (ushort)row.Datacenter;
-                if (!CrossDCWorlds.ContainsKey(dc) || !seen.Add(dc)) continue;
-
-                var remaining = PredictRemaining(row.PotHistory, now);
-                candidates.Add(new CrossDCCandidate(dc, remaining));
-            }
-
-            var target = CrossDCRoutingPolicy.SelectTarget(currentDC, candidates, forceTravel);
-            if (target is null)
-            {
-                CrossDCCandidate? bestOverall = null;
-                var hasEligibleOther = false;
-                foreach (var candidate in candidates)
+                var offset = *(int*)(offsetInstruction + 3);
+                if (managerPtr != nint.Zero && offset > 0)
                 {
-                    if (candidate.RemainingSeconds is <= 300 or long.MaxValue) continue;
-                    if (candidate.DataCenter != currentDC) hasEligibleOther = true;
-                    if (bestOverall is null || candidate.RemainingSeconds < bestOverall.Value.RemainingSeconds)
-                        bestOverall = candidate;
+                    contentReplyManagerPtr = managerPtr;
+                    zoneServerIDOffset = offset;
                 }
-
-                var reason = forceTravel && !hasEligibleOther
-                                    ? $"岛内剩余 {Math.Floor(islandTimeLeft!.Value / 60)} 分钟，但其他大区均无 >5 分钟罐子"
-                                    : seen.Count == 0
-                                        ? "查询到 0 个大区数据"
-                                        : bestOverall is null
-                                            ? $"各大区罐子均 ≤5 分钟(已查{seen.Count}区)"
-                                            : $"当前{currentDC}区罐子最近({bestOverall.Value.RemainingSeconds / 60}分),留守不跨";
-                PublishCrossDCQuery(lease, new(0, string.Empty, reason));
-                return;
             }
-
-            var targetWorld = target.Value.DataCenter == homeDC && !string.IsNullOrEmpty(homeWorld)
-                                  ? homeWorld
-                                  : CrossDCWorlds[target.Value.DataCenter];
-            var forceReason = forceTravel
-                                  ? $"岛内剩余 {Math.Floor(islandTimeLeft!.Value / 60)} 分钟，"
-                                  : string.Empty;
-            var resultReason = $"{forceReason}→ {targetWorld}({target.Value.RemainingSeconds / 60}分)";
-            PublishCrossDCQuery(lease, new(target.Value.DataCenter, targetWorld, resultReason));
-        }
-        catch (OperationCanceledException) when (lease.Token.IsCancellationRequested)
-        {
         }
         catch (Exception ex)
         {
-            PublishCrossDCQuery(lease, new(0, string.Empty, $"查询异常: {ex.GetType().Name}"));
+            Plugin.Log.Debug(ex, "Failed to resolve ZoneServerID signatures.");
+        }
+
+        try
+        {
+            zoneInitHook ??= Plugin.Interop.HookFromAddress<PacketDispatcher.Delegates.HandleZoneInitPacket>(
+                (nint)PacketDispatcher.MemberFunctionPointers.HandleZoneInitPacket,
+                ZoneInitDetour);
+            zoneInitHook.Enable();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug(ex, "Failed to hook HandleZoneInitPacket.");
         }
     }
 
-    private void PublishCrossDCQuery(AsyncOperationLease lease, CrossDCQueryResult result)
+    private unsafe void ZoneInitDetour(uint entityID, ZoneInitPacket* packet, byte a3)
     {
-        crossDCQueryGate.TryApply(lease, () =>
-        {
-            crossDCTargetDC = result.DataCenter;
-            crossDCTargetWorld = result.World;
-            crossDCReason = result.Reason;
-            crossDCQuerying = false;
-        });
+        zoneInitHook!.Original(entityID, packet, a3);
+
+        if (packet == null) return;
+        lastZoneInitServerID   = packet->ServerId;
+        lastZoneInitInstanceID = packet->Instance;
+        lastZoneInitTerritory  = packet->TerritoryTypeId;
     }
 
-    private void CancelCrossDCQuery(string reason = "")
+    private unsafe bool TryGetZoneServerInfo(out uint zoneServerID, out ushort serverID)
     {
-        crossDCQueryGate.Invalidate();
-        crossDCQuerying = false;
-        crossDCTargetDC = 0;
-        crossDCTargetWorld = string.Empty;
-        crossDCTargetTerritory = 0;
-        crossDCReason = reason;
+        var currentTerritory = CurrentTerritory;
+        if (lastZoneInitServerID != 0 &&
+            (lastZoneInitTerritory == 0 || lastZoneInitTerritory == currentTerritory))
+        {
+            serverID     = lastZoneInitServerID;
+            zoneServerID = ((uint)lastZoneInitServerID << 16) | lastZoneInitInstanceID;
+            return true;
+        }
+
+        if (contentReplyManagerPtr != nint.Zero && zoneServerIDOffset > 0)
+        {
+            var packet = (ZoneInitPacket*)(contentReplyManagerPtr + zoneServerIDOffset);
+            if (packet->ServerId != 0 &&
+                (packet->TerritoryTypeId == 0 || packet->TerritoryTypeId == currentTerritory))
+            {
+                serverID     = packet->ServerId;
+                zoneServerID = ((uint)packet->ServerId << 16) | packet->Instance;
+                return true;
+            }
+        }
+
+        serverID     = 0;
+        zoneServerID = 0;
+        return false;
     }
 
     private static unsafe float? GetIslandTimeLeftSeconds()
@@ -1280,57 +1175,16 @@ internal sealed partial class OccultPotFeature
                    : null;
     }
 
-    private static long PredictRemaining(string potHistory, long now)
-    {
-        if (string.IsNullOrEmpty(potHistory)) return long.MaxValue;
-
-        SharedPot[]? pots;
-        try   { pots = JsonConvert.DeserializeObject<SharedPot[]>(potHistory); }
-        catch { return long.MaxValue; }
-        if (pots == null) return long.MaxValue;
-
-        long lastSpawn = -1;
-        foreach (var pot in pots)
-            if (pot.SpawnTime > lastSpawn) lastSpawn = pot.SpawnTime;
-        if (lastSpawn <= 0) return long.MaxValue;
-
-        return lastSpawn + Respawn - now;
-    }
-
     private static ushort CurrentDataCenter() =>
         DService.Instance().ObjectTable.LocalPlayer is { } localPlayer
             ? (ushort)localPlayer.CurrentWorld.Value.DataCenter.RowId
             : (ushort)0;
 
-
-    private static (ushort DC, string World) HomeInfo()
-    {
-        if (DService.Instance().ObjectTable.LocalPlayer is not { } localPlayer) return (0, string.Empty);
-        var home = localPlayer.HomeWorld.Value;
-        return ((ushort)home.DataCenter.RowId, home.Name.ExtractText());
-    }
-
-    private static readonly Dictionary<ushort, string> CrossDCWorlds = new()
-    {
-        [101] = "晨曦王座",
-        [102] = "白金幻象",
-        [103] = "紫水栈桥",
-        [104] = "红茶川"
-    };
-
-    private class CrossDCRow
-    {
-        [JsonProperty("datacenter")]
-        public int Datacenter { get; set; }
-
-        [JsonProperty("pot_history")]
-        public string PotHistory = string.Empty;
-    }
-
-    private readonly record struct CrossDCQueryResult(
-        ushort DataCenter,
-        string World,
-        string Reason);
+    private static byte CurrentRegion() =>
+        DService.Instance().ObjectTable.LocalPlayer is { } localPlayer &&
+        localPlayer.CurrentWorld.Value.DataCenter.ValueNullable is { } dataCenter
+            ? (byte)dataCenter.Region.RowId
+            : (byte)0;
 
     private static bool SendCommand(string command)
     {
@@ -1625,9 +1479,9 @@ internal sealed partial class OccultPotFeature
     private static bool TryGetKnownNearbyAethernetPosition(Vector3 playerPosition, out Vector3 position)
     {
         position = Vector3.Zero;
-        var candidates = GameState.TerritoryType == OccultTerritory
+        var candidates = CurrentTerritory == OccultTerritory
                              ? CrescentAetheryte.SouthHornAetherytes
-                             : GameState.TerritoryType == OccultNorthTerritory
+                             : CurrentTerritory == OccultNorthTerritory
                                  ? CrescentAetheryte.NorthHornAetherytes
                                  : null;
         if (candidates == null) return false;
@@ -1859,7 +1713,7 @@ internal sealed partial class OccultPotFeature
         var agent = AgentTelepotTown.Instance();
         if (agent == null || !agent->IsAgentActive() ||
             !AethernetMenuPolicy.TryGetCrescentMenuIndex(
-                GameState.TerritoryType,
+                CurrentTerritory,
                 aetheryte.DataID,
                 aetheryte.Index,
                 out var index))
@@ -2239,7 +2093,7 @@ internal sealed partial class OccultPotFeature
         undergroundTestStopRequested   = false;
         undergroundTestSurfacePosition = localPlayer.Position;
         undergroundTestOuterPosition   = Vector3.Zero;
-        undergroundTestTerritory       = GameState.TerritoryType;
+        undergroundTestTerritory       = CurrentTerritory;
         undergroundTestNextMoveAt      = 0;
         undergroundTestStopDeadline    = 0;
         undergroundTestTask.Abort();
@@ -2348,7 +2202,7 @@ internal sealed partial class OccultPotFeature
         }
 
         var localPlayer = DService.Instance().ObjectTable.LocalPlayer;
-        if (!InOccultMapZone || InForkedTower || GameState.TerritoryType != undergroundTestTerritory ||
+        if (!InOccultMapZone || InForkedTower || CurrentTerritory != undergroundTestTerritory ||
             autoDigActive || cofferHuntActive ||
             localPlayer is not { IsDead: false } ||
             DService.Instance().Condition[ConditionFlag.InCombat] ||
@@ -2440,7 +2294,7 @@ internal sealed partial class OccultPotFeature
         FrameworkManager.Instance().Unreg(OnUndergroundTestSafety);
 
         if (undergroundDangerActive && InOccultMapZone &&
-            GameState.TerritoryType == undergroundTestTerritory &&
+            CurrentTerritory == undergroundTestTerritory &&
             !DService.Instance().Condition[ConditionFlag.BetweenAreas] &&
             DService.Instance().ObjectTable.LocalPlayer is { } localPlayer)
         {
@@ -2822,7 +2676,7 @@ internal sealed partial class OccultPotFeature
         return () =>
         {
             if (deadline == 0) deadline = Environment.TickCount64 + timeoutMs;
-            return (GameState.TerritoryType == territory) == wantInside ||
+            return (CurrentTerritory == territory) == wantInside ||
                    Environment.TickCount64 >= deadline;
         };
     }
@@ -3096,7 +2950,6 @@ internal sealed partial class OccultPotFeature
     private void AbortAutoDig()
     {
         StopNorthHornAggroAvoidance();
-        CancelCrossDCQuery();
         autoDigTask?.Abort();
         pendingCofferHuntAutoDigFor = -1;
         pendingPostFateAutoDigTarget = null;
