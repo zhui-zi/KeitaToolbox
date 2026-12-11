@@ -493,6 +493,9 @@ internal sealed unsafe class BasicFeatures : IDisposable
             enabled = false;
             try
             {
+                if (GetPluginState("BossModReborn") != true)
+                    return false;
+
                 foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
                 {
                     if (assembly.GetName().Name != "BossModReborn")

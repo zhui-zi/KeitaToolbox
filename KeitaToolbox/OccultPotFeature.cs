@@ -2738,10 +2738,30 @@ internal sealed partial class OccultPotFeature : IDisposable
         }
     }
 
+    private static bool IsBossModRebornLoaded()
+    {
+        try
+        {
+            return Plugin.PluginInterface.InstalledPlugins.Any(plugin =>
+                plugin.InternalName.Equals("BossModReborn", StringComparison.OrdinalIgnoreCase) &&
+                plugin.IsLoaded);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private bool TryResolveBmrMovementOverride(out object movement, out FieldInfo desiredDirectionField)
     {
         movement = null!;
         desiredDirectionField = null!;
+
+        if (!IsBossModRebornLoaded())
+        {
+            ResetBmrMovementReflection();
+            return false;
+        }
 
         if (bmrMovementInstanceField?.GetValue(null) is { } cachedMovement &&
             bmrDesiredDirectionField != null)
@@ -4685,6 +4705,7 @@ internal sealed partial class OccultPotFeature : IDisposable
         public static bool TryGetEnabled(out bool enabled)
         {
             enabled = false;
+            if (!IsBossModRebornLoaded()) return false;
 
             try
             {
