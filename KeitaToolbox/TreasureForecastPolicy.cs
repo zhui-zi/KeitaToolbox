@@ -23,6 +23,7 @@ public enum TreasureForecastEventKind
     WheelEnd,
     HypnoslotPreview,
     HypnoslotRoll,
+    HypnoslotReversal,
     HypnoslotShift,
     HypnoslotEnd,
 }
@@ -56,10 +57,13 @@ internal sealed class HypnoslotMapEffectTracker
 
     private readonly HypnoslotSymbol[] previewReels = new HypnoslotSymbol[3];
     private readonly HypnoslotSymbol[] revealReels = new HypnoslotSymbol[3];
+    private readonly HypnoslotSymbol[] reversalReels = new HypnoslotSymbol[3];
     private int previewCount;
     private long lastPreviewAtMs;
     private int revealCount;
     private long lastRevealAtMs;
+    private int reversalCount;
+    private long lastReversalAtMs;
 
     public void Reset()
     {
@@ -67,6 +71,8 @@ internal sealed class HypnoslotMapEffectTracker
         lastPreviewAtMs = 0;
         revealCount = 0;
         lastRevealAtMs = 0;
+        reversalCount = 0;
+        lastReversalAtMs = 0;
     }
 
     public bool TryProcess(
@@ -92,7 +98,19 @@ internal sealed class HypnoslotMapEffectTracker
                 previewReels,
                 ref previewCount,
                 ref lastPreviewAtMs,
-                isPreview: true,
+                HypnoslotRollStage.Preview,
+                out result);
+        }
+
+        if (TreasureForecastPolicy.IsHypnoslotReversalFlags(flags))
+        {
+            return TryCollectReel(
+                index,
+                nowMs,
+                reversalReels,
+                ref reversalCount,
+                ref lastReversalAtMs,
+                HypnoslotRollStage.Reversal,
                 out result);
         }
 
@@ -104,7 +122,7 @@ internal sealed class HypnoslotMapEffectTracker
                 revealReels,
                 ref revealCount,
                 ref lastRevealAtMs,
-                isPreview: false,
+                HypnoslotRollStage.Reveal,
                 out result);
         }
 
@@ -117,7 +135,7 @@ internal sealed class HypnoslotMapEffectTracker
         HypnoslotSymbol[] buffer,
         ref int count,
         ref long lastAtMs,
-        bool isPreview,
+        HypnoslotRollStage stage,
         out TreasureForecastResult result)
     {
         result = default;
@@ -138,9 +156,16 @@ internal sealed class HypnoslotMapEffectTracker
         var s3 = buffer[2];
         count = 0;
         lastAtMs = 0;
-        result = TreasureForecastPolicy.CreateHypnoslotRollResult(s1, s2, s3, isPreview);
+        result = TreasureForecastPolicy.CreateHypnoslotRollResult(s1, s2, s3, stage);
         return true;
     }
+}
+
+public enum HypnoslotRollStage
+{
+    Preview,
+    Reveal,
+    Reversal,
 }
 
 internal static class TreasureForecastPolicy
@@ -199,8 +224,13 @@ internal static class TreasureForecastPolicy
     public static bool IsHypnoslotPreStageFlags(uint flags) =>
         flags is 0x00020001u or 0x00040002u;
 
+    public static bool IsHypnoslotReversalFlags(uint flags) =>
+        flags == 0x40000010u;
+
     public static bool IsHypnoslotReelRevealFlags(uint flags) =>
-        flags is 0x00200010u or 0x00400010u;
+        (flags & 0xFFFFu) == 0x0010u &&
+        (flags >> 16) >= 0x0020u &&
+        flags != 0x40000010u;
 
     public static bool IsHypnoslotShiftMapEffect(uint index, uint flags)
     {
@@ -262,7 +292,7 @@ internal static class TreasureForecastPolicy
         HypnoslotSymbol first,
         HypnoslotSymbol second,
         HypnoslotSymbol third,
-        bool isPreview = false)
+        HypnoslotRollStage stage = HypnoslotRollStage.Reveal)
     {
         var n1 = GetHypnoslotSymbolName(first);
         var n2 = GetHypnoslotSymbolName(second);
@@ -279,8 +309,8 @@ internal static class TreasureForecastPolicy
             {
                 case HypnoslotSymbol.Heartbreak:
                     isSuccess = false;
-                    summaryBody = $"{combo}（退场）";
-                    ttsBody = "三个心碎，准备退场";
+                    summaryBody = $"{combo}（可能退场）";
+                    ttsBody = "三个心碎，可能退场";
                     break;
                 case HypnoslotSymbol.SmallDiamond:
                     summaryBody = $"{combo}（中梦悦性）";
@@ -314,7 +344,7 @@ internal static class TreasureForecastPolicy
             ttsBody = $"{n1}，{n2}，{n3}";
         }
 
-        if (isPreview)
+        if (stage == HypnoslotRollStage.Preview)
         {
             return new TreasureForecastResult(
                 TreasureForecastEventKind.HypnoslotPreview,
@@ -323,6 +353,17 @@ internal static class TreasureForecastPolicy
                 isSuccess,
                 $"预告：{summaryBody}",
                 $"下轮预告，{ttsBody}");
+        }
+
+        if (stage == HypnoslotRollStage.Reversal)
+        {
+            return new TreasureForecastResult(
+                TreasureForecastEventKind.HypnoslotReversal,
+                "G18 巡梦金库",
+                0,
+                isSuccess,
+                $"逆转变动：{summaryBody}",
+                $"逆转变动，{ttsBody}");
         }
 
         var kind = isSuccess

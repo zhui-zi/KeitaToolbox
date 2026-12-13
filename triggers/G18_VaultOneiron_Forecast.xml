@@ -1,0 +1,405 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TriggernometryExport PluginVersion="1.2.0.7">
+  <ExportedFolder Id="f1800001-0000-4000-8000-000000000000" Name="G18 巡梦金库预测 (操作前预告+操作后播报+小队+TTS)" Enabled="true">
+    <Folders />
+    <Triggers>
+      <!-- ================= 1. 区域门控与播报配置 ================= -->
+      <Trigger Enabled="true" Source="FFXIVNetwork" Name="0. 进入巡梦金库 (播报配置)" Id="f1800001-0000-4000-8000-000000000001" RegularExpression="(?i)^01\|[^|]*\|4ff\|" Sequential="True" Description="进入巡梦金库(4FF/1279)自动激活并初始化配置。&#xD;&#xA;可按需修改下方动作中的开关：&#xD;&#xA;- g18_send_echo: 1=本地默语(/e)播报, 0=关闭&#xD;&#xA;- g18_send_party: 1=小队频道(/p)播报, 0=关闭&#xD;&#xA;- g18_tts: 1=开启TTS语音播报, 0=关闭&#xD;&#xA;- g18_prefix: 聊天播报前缀&#xD;&#xA;- g18_se: 小队提示音，例如 &lt;se.7&gt;（留空表示无提示音）">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_active" VariableExpression="1" />
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetString" VariableName="g18_send_echo" VariableExpression="1" />
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetString" VariableName="g18_send_party" VariableExpression="0" />
+          <Action OrderNumber="4" ActionType="Variable" VariableOp="SetString" VariableName="g18_tts" VariableExpression="1" />
+          <Action OrderNumber="5" ActionType="Variable" VariableOp="SetString" VariableName="g18_prefix" VariableExpression="[挖宝预测] " />
+          <Action OrderNumber="6" ActionType="Variable" VariableOp="SetString" VariableName="g18_se" VariableExpression="" />
+          <Action OrderNumber="7" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_pc" VariableExpression="0" />
+          <Action OrderNumber="8" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_rc" VariableExpression="0" />
+        </Actions>
+      </Trigger>
+
+      <Trigger Enabled="true" Source="FFXIVNetwork" Name="0. 离开巡梦金库" Id="f1800001-0000-4000-8000-000000000002" RegularExpression="(?i)^01\|[^|]*\|(?!4ff\|)[^|]+\|" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_active" VariableExpression="0" />
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_pc" VariableExpression="0" />
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_rc" VariableExpression="0" />
+        </Actions>
+      </Trigger>
+
+      <!-- ================= 2. 操作前收集 (Flag=00020001 / 00040002) ================= -->
+      <Trigger Enabled="true" Source="FFXIVNetwork" Name="1. 记录-操作前预告" Id="f1800001-0000-4000-8000-000000000010" RegularExpression="(?i)^257\|[^|]*\|[^|]*\|(00020001|00040002)\|(?&lt;idx&gt;00|01|02|03|04|05|06|07|08|09|0a|0b|0c|0d|0e|0f|10|11|12|13|14|1b|1c|1d|1e|1f)\|" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="心碎">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(00|07|0e|1b)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="小钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(01|06|08|0d|0f|14|1c)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="三钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(02|09|10|1d)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="4" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="终钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(03|0a|11|1e)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="5" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="宝箱">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(04|0b|12|1f)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="6" ActionType="Variable" VariableOp="SetString" VariableName="g18_psym" VariableExpression="彩">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(05|0c|13)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="7" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_pc" VariableExpression="${var:g18_pc}+1" />
+          <Action OrderNumber="8" ActionType="Variable" VariableOp="SetString" VariableName="g18_p1" VariableExpression="${var:g18_psym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_pc}" ExpressionTypeL="Numeric" ExpressionR="1" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="9" ActionType="Variable" VariableOp="SetString" VariableName="g18_p2" VariableExpression="${var:g18_psym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_pc}" ExpressionTypeL="Numeric" ExpressionR="2" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="10" ActionType="Variable" VariableOp="SetString" VariableName="g18_p3" VariableExpression="${var:g18_psym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_pc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="11" ActionType="LogMessage" LogMessageText="g18_emit_preview" LogProcess="True">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_pc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="12" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_pc" VariableExpression="0">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_pc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericGreaterEqual" />
+            </Condition>
+          </Action>
+        </Actions>
+        <Condition Enabled="true" Grouping="And">
+          <ConditionSingle Enabled="true" ExpressionL="${var:g18_active}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+        </Condition>
+      </Trigger>
+
+      <Trigger Enabled="true" Source="Log" Name="1. 播报-操作前预告" Id="f1800001-0000-4000-8000-000000000011" RegularExpression="^g18_emit_preview$" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="" />
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，${var:g18_p1}，${var:g18_p2}，${var:g18_p3}" />
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（可能退场）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="4" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个心碎，可能退场">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="5" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（中梦悦性）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="6" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个小钻，中梦悦性">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="7" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（大梦安神）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="8" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个三钻，大梦安神">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="9" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（终梦修身）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="10" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个终钻，终梦修身">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="11" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（奇梦抚心）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="12" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个宝箱，奇梦抚心">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="13" ActionType="Variable" VariableOp="SetString" VariableName="g18_psuf" VariableExpression="（大奖）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="14" ActionType="Variable" VariableOp="SetString" VariableName="g18_ptts" VariableExpression="下轮预告，三个彩，大奖">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p1}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p2}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_p3}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="15" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/e ${var:g18_prefix}预告：${var:g18_p1} / ${var:g18_p2} / ${var:g18_p3}${var:g18_psuf}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_echo}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="16" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/p ${var:g18_prefix}预告：${var:g18_p1} / ${var:g18_p2} / ${var:g18_p3}${var:g18_psuf}${var:g18_se}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_party}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="17" ActionType="UseTTS" UseTTSTextExpression="${var:g18_ptts}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_tts}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+        </Actions>
+      </Trigger>
+
+      <!-- ================= 3. 操作后收集 (Flag=XXXX0010, 含 0020/0040/0200/1000/40000010 等所有演出与逆转变动) ================= -->
+      <Trigger Enabled="true" Source="FFXIVNetwork" Name="2. 记录-操作后结果" Id="f1800001-0000-4000-8000-000000000020" RegularExpression="(?i)^257\|[^|]*\|[^|]*\|(?&lt;flg&gt;(0020|0040|0080|0100|0200|0400|0800|1000|2000|4000|8000)0010)\|(?&lt;idx&gt;00|01|02|03|04|05|06|07|08|09|0a|0b|0c|0d|0e|0f|10|11|12|13|14|1b|1c|1d|1e|1f)\|" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="心碎">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(00|07|0e|1b)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="小钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(01|06|08|0d|0f|14|1c)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="三钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(02|09|10|1d)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="4" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="终钻">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(03|0a|11|1e)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="5" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="宝箱">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(04|0b|12|1f)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="6" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsym" VariableExpression="彩">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${idx}" ExpressionTypeL="String" ExpressionR="^(05|0c|13)$" ExpressionTypeR="String" ConditionType="RegexMatch" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="7" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtag" VariableExpression="">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${flg}" ExpressionTypeL="String" ExpressionR="40000010" ExpressionTypeR="String" ConditionType="StringNotEqualNocase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="8" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtag" VariableExpression="逆转变动：">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${flg}" ExpressionTypeL="String" ExpressionR="40000010" ExpressionTypeR="String" ConditionType="StringEqualNocase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="9" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_rc" VariableExpression="${var:g18_rc}+1" />
+          <Action OrderNumber="10" ActionType="Variable" VariableOp="SetString" VariableName="g18_r1" VariableExpression="${var:g18_rsym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_rc}" ExpressionTypeL="Numeric" ExpressionR="1" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="11" ActionType="Variable" VariableOp="SetString" VariableName="g18_r2" VariableExpression="${var:g18_rsym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_rc}" ExpressionTypeL="Numeric" ExpressionR="2" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="12" ActionType="Variable" VariableOp="SetString" VariableName="g18_r3" VariableExpression="${var:g18_rsym}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_rc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="13" ActionType="LogMessage" LogMessageText="g18_emit_reveal" LogProcess="True">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_rc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericEqual" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="14" ActionType="Variable" VariableOp="SetNumeric" VariableName="g18_rc" VariableExpression="0">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_rc}" ExpressionTypeL="Numeric" ExpressionR="3" ExpressionTypeR="Numeric" ConditionType="NumericGreaterEqual" />
+            </Condition>
+          </Action>
+        </Actions>
+        <Condition Enabled="true" Grouping="And">
+          <ConditionSingle Enabled="true" ExpressionL="${var:g18_active}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+        </Condition>
+      </Trigger>
+
+      <Trigger Enabled="true" Source="Log" Name="2. 播报-操作后结果" Id="f1800001-0000-4000-8000-000000000021" RegularExpression="^g18_emit_reveal$" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="" />
+          <Action OrderNumber="2" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="${var:g18_r1}，${var:g18_r2}，${var:g18_r3}" />
+          <Action OrderNumber="3" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（可能退场）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="4" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个心碎，可能退场">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="心碎" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="5" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（中梦悦性）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="6" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个小钻，中梦悦性">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="小钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="7" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（大梦安神）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="8" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个三钻，大梦安神">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="三钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="9" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（终梦修身）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="10" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个终钻，终梦修身">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="终钻" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="11" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（奇梦抚心）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="12" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个宝箱，奇梦抚心">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="宝箱" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="13" ActionType="Variable" VariableOp="SetString" VariableName="g18_rsuf" VariableExpression="（大奖）">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="14" ActionType="Variable" VariableOp="SetString" VariableName="g18_rtts" VariableExpression="三个彩，大奖">
+            <Condition Enabled="true" Grouping="And">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r1}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r2}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_r3}" ExpressionTypeL="String" ExpressionR="彩" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="15" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/e ${var:g18_prefix}${var:g18_rtag}${var:g18_r1} / ${var:g18_r2} / ${var:g18_r3}${var:g18_rsuf}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_echo}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="16" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/p ${var:g18_prefix}${var:g18_rtag}${var:g18_r1} / ${var:g18_r2} / ${var:g18_r3}${var:g18_rsuf}${var:g18_se}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_party}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="17" ActionType="UseTTS" UseTTSTextExpression="${var:g18_rtag}${var:g18_rtts}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_tts}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+        </Actions>
+      </Trigger>
+
+      <!-- ================= 4. 变动播报 (Flag=00800040..80004000, Index 排除 15-1A) ================= -->
+      <Trigger Enabled="true" Source="FFXIVNetwork" Name="3. 播报-变动" Id="f1800001-0000-4000-8000-000000000030" RegularExpression="(?i)^257\|[^|]*\|[^|]*\|(00800040|01000080|02000100|04000200|08000400|10000800|20001000|40002000|80004000)\|(?!1[5-9a])[0-9a-f]{2}\|" PeriodRefire="Deny" RefirePeriodExpression="1500" Sequential="True">
+        <Actions>
+          <Action OrderNumber="1" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/e ${var:g18_prefix}变动">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_echo}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="2" ActionType="NamedCallback" NamedCallbackName="command" NamedCallbackParam="/p ${var:g18_prefix}变动${var:g18_se}">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_send_party}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+          <Action OrderNumber="3" ActionType="UseTTS" UseTTSTextExpression="巡梦金库，变动">
+            <Condition Enabled="true" Grouping="Or">
+              <ConditionSingle Enabled="true" ExpressionL="${var:g18_tts}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+            </Condition>
+          </Action>
+        </Actions>
+        <Condition Enabled="true" Grouping="And">
+          <ConditionSingle Enabled="true" ExpressionL="${var:g18_active}" ExpressionTypeL="String" ExpressionR="1" ExpressionTypeR="String" ConditionType="StringEqualCase" />
+        </Condition>
+      </Trigger>
+    </Triggers>
+  </ExportedFolder>
+</TriggernometryExport>

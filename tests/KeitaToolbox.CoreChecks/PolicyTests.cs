@@ -1012,19 +1012,38 @@ public sealed class PolicyTests
         Assert.IsTrue(smallTriple.IsSuccess);
         Assert.AreEqual("小钻 / 小钻 / 小钻（中梦悦性）", smallTriple.Summary);
 
-        // Triple Heartbreak -> ejection
+        // Triple Heartbreak -> possible ejection, followed by 40000010 reversal to FinalDiamond x3 (from real 22:28 log)
         Assert.IsFalse(tracker.TryProcess(0x00, 0x00200010, 10000, out _));
         Assert.IsFalse(tracker.TryProcess(0x07, 0x00200010, 10400, out _));
         Assert.IsTrue(tracker.TryProcess(0x0E, 0x00200010, 10800, out var heartbreak));
         Assert.AreEqual(TreasureForecastEventKind.HypnoslotEnd, heartbreak.Kind);
         Assert.IsFalse(heartbreak.IsSuccess);
-        Assert.AreEqual("心碎 / 心碎 / 心碎（退场）", heartbreak.Summary);
+        Assert.AreEqual("心碎 / 心碎 / 心碎（可能退场）", heartbreak.Summary);
 
-        // Index 0x16 (in 0x15..0x1A) must NOT trigger shift
+        // Index 0x16 (in 0x15..0x1A) must NOT trigger shift or reversal
         Assert.IsFalse(tracker.TryProcess(0x16, 0x01000080, 12000, out _));
+        Assert.IsFalse(tracker.TryProcess(0x16, 0x08000010, 12100, out _));
+        Assert.IsFalse(tracker.TryProcess(0x15, 0x00200010, 12200, out _));
+
+        // Real reversal (40000010) on 03, 0A, 11 -> 终钻 x3 (终梦修身)
+        Assert.IsFalse(tracker.TryProcess(0x03, 0x40000010, 12500, out _));
+        Assert.IsFalse(tracker.TryProcess(0x0A, 0x40000010, 12500, out _));
+        Assert.IsTrue(tracker.TryProcess(0x11, 0x40000010, 12500, out var reversal));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotReversal, reversal.Kind);
+        Assert.IsTrue(reversal.IsSuccess);
+        Assert.AreEqual("逆转变动：终钻 / 终钻 / 终钻（终梦修身）", reversal.Summary);
+        Assert.AreEqual("逆转变动，三个终钻，终梦修身", reversal.TtsText);
+
+        // Special animation reveal flags (02000010 / 10000010 from real 22:22 log)
+        Assert.IsFalse(tracker.TryProcess(0x02, 0x02000010, 15000, out _));
+        Assert.IsFalse(tracker.TryProcess(0x09, 0x10000010, 15400, out _));
+        Assert.IsTrue(tracker.TryProcess(0x1D, 0x10000010, 15800, out var specialSpin));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotRoll, specialSpin.Kind);
+        Assert.IsTrue(specialSpin.IsSuccess);
+        Assert.AreEqual("三钻 / 三钻 / 三钻（大梦安神）", specialSpin.Summary);
 
         // Real shift flag outside 0x15..0x1A -> 变动
-        Assert.IsTrue(tracker.TryProcess(0x02, 0x00800040, 13000, out var shift));
+        Assert.IsTrue(tracker.TryProcess(0x02, 0x00800040, 18000, out var shift));
         Assert.AreEqual(TreasureForecastEventKind.HypnoslotShift, shift.Kind);
         Assert.IsTrue(shift.IsSuccess);
         Assert.AreEqual("变动", shift.Summary);
