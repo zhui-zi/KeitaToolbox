@@ -21,12 +21,19 @@ public enum TreasureForecastEventKind
     WheelShift,
     WheelSpecial,
     WheelEnd,
-    HypnoslotAllDiff,
-    HypnoslotAllSame,
-    HypnoslotPreserve,
-    HypnoslotReroll,
-    HypnoslotResume,
+    HypnoslotRoll,
+    HypnoslotShift,
     HypnoslotEnd,
+}
+
+public enum HypnoslotSymbol
+{
+    Heartbreak,
+    SmallDiamond,
+    TripleDiamond,
+    FinalDiamond,
+    Chest,
+    Rainbow,
 }
 
 public readonly record struct TreasureTerritoryInfo(
@@ -42,13 +49,65 @@ public readonly record struct TreasureForecastResult(
     string Summary,
     string TtsText);
 
+internal sealed class HypnoslotMapEffectTracker
+{
+    private const long ReelCollectTimeoutMs = 5000;
+
+    private readonly HypnoslotSymbol[] reels = new HypnoslotSymbol[3];
+    private int reelCount;
+    private long lastReelAtMs;
+
+    public void Reset()
+    {
+        reelCount = 0;
+        lastReelAtMs = 0;
+    }
+
+    public bool TryProcess(
+        uint index,
+        uint flags,
+        long nowMs,
+        out TreasureForecastResult result)
+    {
+        result = default;
+
+        if (TreasureForecastPolicy.IsHypnoslotShiftMapEffect(index, flags))
+        {
+            Reset();
+            result = TreasureForecastPolicy.CreateHypnoslotShiftResult();
+            return true;
+        }
+
+        if (!TreasureForecastPolicy.IsHypnoslotReelRevealFlags(flags))
+            return false;
+
+        if (!TreasureForecastPolicy.TryGetHypnoslotSymbol(index, out var symbol))
+            return false;
+
+        if (reelCount > 0 && nowMs - lastReelAtMs > ReelCollectTimeoutMs)
+            reelCount = 0;
+
+        reels[reelCount++] = symbol;
+        lastReelAtMs = nowMs;
+
+        if (reelCount < 3)
+            return false;
+
+        var s1 = reels[0];
+        var s2 = reels[1];
+        var s3 = reels[2];
+        Reset();
+        result = TreasureForecastPolicy.CreateHypnoslotRollResult(s1, s2, s3);
+        return true;
+    }
+}
+
 internal static class TreasureForecastPolicy
 {
     internal const uint GateEventFlag = 0x04482C03u;
     internal const uint WheelG10LevelId = 7_636_061u;
     internal const uint WheelG12LevelId = 8_508_181u;
     internal const uint WheelG15LevelId = 9_413_549u;
-    internal const uint HypnoslotActorControlCategory = 407u;
     internal const ushort HypnoslotTerritoryId = 1279;
     internal const long DefaultDedupWindowMs = 1500;
 
@@ -88,6 +147,156 @@ internal static class TreasureForecastPolicy
 
     public static string GetTerritoryName(ushort territoryId) =>
         TerritoryMap.TryGetValue(territoryId, out var info) ? info.Name : "宝物库";
+
+    public static uint CombineMapEffectFlags(ushort state, ushort timelineIndex)
+    {
+        var high = Math.Max(state, timelineIndex);
+        var low = Math.Min(state, timelineIndex);
+        return ((uint)high << 16) | low;
+    }
+
+    public static bool IsHypnoslotReelRevealFlags(uint flags) =>
+        flags is 0x00200010u or 0x00400010u;
+
+    public static bool IsHypnoslotShiftMapEffect(uint index, uint flags)
+    {
+        if (index is >= 0x15u and <= 0x1Au)
+            return false;
+
+        return flags is
+            0x00800040u or
+            0x01000080u or
+            0x02000100u or
+            0x04000200u or
+            0x08000400u or
+            0x10000800u or
+            0x20001000u or
+            0x40002000u or
+            0x80004000u;
+    }
+
+    public static bool TryGetHypnoslotSymbol(uint index, out HypnoslotSymbol symbol)
+    {
+        switch (index)
+        {
+            case 0x00u or 0x07u or 0x0Eu or 0x1Bu:
+                symbol = HypnoslotSymbol.Heartbreak;
+                return true;
+            case 0x01u or 0x06u or 0x08u or 0x0Du or 0x0Fu or 0x14u or 0x1Cu:
+                symbol = HypnoslotSymbol.SmallDiamond;
+                return true;
+            case 0x02u or 0x09u or 0x10u or 0x1Du:
+                symbol = HypnoslotSymbol.TripleDiamond;
+                return true;
+            case 0x03u or 0x0Au or 0x11u or 0x1Eu:
+                symbol = HypnoslotSymbol.FinalDiamond;
+                return true;
+            case 0x04u or 0x0Bu or 0x12u or 0x1Fu:
+                symbol = HypnoslotSymbol.Chest;
+                return true;
+            case 0x05u or 0x0Cu or 0x13u:
+                symbol = HypnoslotSymbol.Rainbow;
+                return true;
+            default:
+                symbol = default;
+                return false;
+        }
+    }
+
+    public static string GetHypnoslotSymbolName(HypnoslotSymbol symbol) => symbol switch
+    {
+        HypnoslotSymbol.Heartbreak => "心碎",
+        HypnoslotSymbol.SmallDiamond => "小钻",
+        HypnoslotSymbol.TripleDiamond => "三钻",
+        HypnoslotSymbol.FinalDiamond => "终钻",
+        HypnoslotSymbol.Chest => "宝箱",
+        HypnoslotSymbol.Rainbow => "彩",
+        _ => symbol.ToString(),
+    };
+
+    public static TreasureForecastResult CreateHypnoslotRollResult(
+        HypnoslotSymbol first,
+        HypnoslotSymbol second,
+        HypnoslotSymbol third)
+    {
+        var n1 = GetHypnoslotSymbolName(first);
+        var n2 = GetHypnoslotSymbolName(second);
+        var n3 = GetHypnoslotSymbolName(third);
+        var combo = $"{n1} / {n2} / {n3}";
+
+        if (first == second && second == third)
+        {
+            return first switch
+            {
+                HypnoslotSymbol.Heartbreak => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotEnd,
+                    "G18 巡梦金库",
+                    0,
+                    false,
+                    $"{combo}（退场）",
+                    "三个心碎，准备退场"),
+                HypnoslotSymbol.SmallDiamond => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    $"{combo}（中梦悦性）",
+                    "三个小钻，中梦悦性"),
+                HypnoslotSymbol.TripleDiamond => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    $"{combo}（大梦安神）",
+                    "三个三钻，大梦安神"),
+                HypnoslotSymbol.FinalDiamond => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    $"{combo}（终梦修身）",
+                    "三个终钻，终梦修身"),
+                HypnoslotSymbol.Chest => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    $"{combo}（奇梦抚心）",
+                    "三个宝箱，奇梦抚心"),
+                HypnoslotSymbol.Rainbow => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    $"{combo}（大奖）",
+                    "三个彩，大奖"),
+                _ => new TreasureForecastResult(
+                    TreasureForecastEventKind.HypnoslotRoll,
+                    "G18 巡梦金库",
+                    0,
+                    true,
+                    combo,
+                    $"{n1}，{n2}，{n3}"),
+            };
+        }
+
+        return new TreasureForecastResult(
+            TreasureForecastEventKind.HypnoslotRoll,
+            "G18 巡梦金库",
+            0,
+            true,
+            combo,
+            $"{n1}，{n2}，{n3}");
+    }
+
+    public static TreasureForecastResult CreateHypnoslotShiftResult() =>
+        new(
+            TreasureForecastEventKind.HypnoslotShift,
+            "G18 巡梦金库",
+            0,
+            true,
+            "变动",
+            "巡梦金库，变动");
 
     public static bool TryParseRawPacket(
         ReadOnlySpan<byte> rawPacket,
@@ -141,82 +350,6 @@ internal static class TreasureForecastPolicy
         }
 
         return false;
-    }
-
-    public static bool TryParseHypnoslotActorControl(
-        uint category,
-        uint arg1,
-        ushort territoryId,
-        bool enableHypnoslot,
-        out TreasureForecastResult result)
-    {
-        result = default;
-        if (!enableHypnoslot ||
-            category != HypnoslotActorControlCategory ||
-            territoryId != HypnoslotTerritoryId ||
-            arg1 > byte.MaxValue)
-        {
-            return false;
-        }
-
-        return (byte)arg1 switch
-        {
-            156 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotAllDiff,
-                    "G18 巡梦金库",
-                    0,
-                    true,
-                    "巡梦金库：各不相同（继续）",
-                    "巡梦金库，各不相同，继续"),
-                out result),
-            157 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotAllSame,
-                    "G18 巡梦金库",
-                    0,
-                    true,
-                    "巡梦金库：全部相同（大奖继续）",
-                    "巡梦金库，全部相同，大奖继续"),
-                out result),
-            158 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotPreserve,
-                    "G18 巡梦金库",
-                    0,
-                    true,
-                    "巡梦金库：保留（继续）",
-                    "巡梦金库，保留，继续"),
-                out result),
-            159 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotReroll,
-                    "G18 巡梦金库",
-                    0,
-                    true,
-                    "巡梦金库：重摇（继续）",
-                    "巡梦金库，重摇，继续"),
-                out result),
-            160 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotEnd,
-                    "G18 巡梦金库",
-                    0,
-                    false,
-                    "巡梦金库：结束退场",
-                    "巡梦金库，结束退场"),
-                out result),
-            161 => Assign(
-                new TreasureForecastResult(
-                    TreasureForecastEventKind.HypnoslotResume,
-                    "G18 巡梦金库",
-                    0,
-                    true,
-                    "巡梦金库：逆转复活（继续）",
-                    "巡梦金库，逆转复活，继续"),
-                out result),
-            _ => false,
-        };
     }
 
     public static TreasureForecastResult CreateGateResult(string dungeonName, int round, bool open)
@@ -321,6 +454,7 @@ internal static class TreasureForecastPolicy
         var previous = lastResult.Value;
         return previous.Kind != candidate.Kind ||
                previous.Round != candidate.Round ||
+               !string.Equals(previous.Summary, candidate.Summary, StringComparison.Ordinal) ||
                !string.Equals(previous.DungeonName, candidate.DungeonName, StringComparison.Ordinal);
     }
 

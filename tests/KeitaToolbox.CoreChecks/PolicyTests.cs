@@ -981,38 +981,51 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
-    public void TreasureForecastParsesHypnoslotActorControl()
+    public void TreasureForecastParsesHypnoslotMapEffects()
     {
-        Assert.IsTrue(TreasureForecastPolicy.TryParseHypnoslotActorControl(
-            407,
-            157,
-            1279,
-            enableHypnoslot: true,
-            out var jackpot));
-        Assert.AreEqual(TreasureForecastEventKind.HypnoslotAllSame, jackpot.Kind);
-        Assert.IsTrue(jackpot.IsSuccess);
+        var tracker = new HypnoslotMapEffectTracker();
 
-        Assert.IsTrue(TreasureForecastPolicy.TryParseHypnoslotActorControl(
-            407,
-            160,
-            1279,
-            enableHypnoslot: true,
-            out var end));
-        Assert.AreEqual(TreasureForecastEventKind.HypnoslotEnd, end.Kind);
-        Assert.IsFalse(end.IsSuccess);
+        // Mixed spin from real G18 log: 02 (三钻), 0B (宝箱), 10 (三钻)
+        Assert.IsFalse(tracker.TryProcess(0x02, 0x00200010, 1000, out _));
+        Assert.IsFalse(tracker.TryProcess(0x0B, 0x00200010, 1400, out _));
+        Assert.IsTrue(tracker.TryProcess(0x10, 0x00200010, 1800, out var mixed));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotRoll, mixed.Kind);
+        Assert.IsTrue(mixed.IsSuccess);
+        Assert.AreEqual("三钻 / 宝箱 / 三钻", mixed.Summary);
+        Assert.AreEqual("三钻，宝箱，三钻", mixed.TtsText);
 
-        Assert.IsFalse(TreasureForecastPolicy.TryParseHypnoslotActorControl(
-            407,
-            157,
-            1209,
-            enableHypnoslot: true,
-            out _));
-        Assert.IsFalse(TreasureForecastPolicy.TryParseHypnoslotActorControl(
-            408,
-            157,
-            1279,
-            enableHypnoslot: true,
-            out _));
+        // Triple SmallDiamond using 0x1C variant with 00400010 reveal flag
+        Assert.IsFalse(tracker.TryProcess(0x01, 0x00200010, 5000, out _));
+        Assert.IsFalse(tracker.TryProcess(0x08, 0x00200010, 5400, out _));
+        Assert.IsTrue(tracker.TryProcess(0x1C, 0x00400010, 5800, out var smallTriple));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotRoll, smallTriple.Kind);
+        Assert.IsTrue(smallTriple.IsSuccess);
+        Assert.AreEqual("小钻 / 小钻 / 小钻（中梦悦性）", smallTriple.Summary);
+
+        // Triple Heartbreak -> ejection
+        Assert.IsFalse(tracker.TryProcess(0x00, 0x00200010, 10000, out _));
+        Assert.IsFalse(tracker.TryProcess(0x07, 0x00200010, 10400, out _));
+        Assert.IsTrue(tracker.TryProcess(0x0E, 0x00200010, 10800, out var heartbreak));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotEnd, heartbreak.Kind);
+        Assert.IsFalse(heartbreak.IsSuccess);
+        Assert.AreEqual("心碎 / 心碎 / 心碎（退场）", heartbreak.Summary);
+
+        // Index 0x16 (in 0x15..0x1A) must NOT trigger shift
+        Assert.IsFalse(tracker.TryProcess(0x16, 0x01000080, 12000, out _));
+
+        // Real shift flag outside 0x15..0x1A -> 变动
+        Assert.IsTrue(tracker.TryProcess(0x02, 0x00800040, 13000, out var shift));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotShift, shift.Kind);
+        Assert.IsTrue(shift.IsSuccess);
+        Assert.AreEqual("变动", shift.Summary);
+
+        // CombineMapEffectFlags is invariant to (state, timelineIndex) argument order
+        Assert.AreEqual(0x00200010u, TreasureForecastPolicy.CombineMapEffectFlags(0x0010, 0x0020));
+        Assert.AreEqual(0x00200010u, TreasureForecastPolicy.CombineMapEffectFlags(0x0020, 0x0010));
+        Assert.AreEqual(0x00400010u, TreasureForecastPolicy.CombineMapEffectFlags(0x0010, 0x0040));
+        Assert.AreEqual(0x00400010u, TreasureForecastPolicy.CombineMapEffectFlags(0x0040, 0x0010));
+        Assert.AreEqual(0x00800040u, TreasureForecastPolicy.CombineMapEffectFlags(0x0040, 0x0080));
+        Assert.AreEqual(0x00800040u, TreasureForecastPolicy.CombineMapEffectFlags(0x0080, 0x0040));
     }
 
     [TestMethod]

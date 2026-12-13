@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Hooking;
 using Dalamud.Interface.ImGuiNotification;
-using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using FFXIVClientStructs.FFXIV.Client.Network;
 using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -22,6 +22,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     private const int SapiSpeakFlagsAsyncAndPurge = 3; // SVSFlagsAsync (1) | SVSFPurgeBeforeSpeak (2)
 
     private delegate void OnReceivePacketDelegate(PacketDispatcher* dispatcher, uint targetId, nint packetPtr);
+    private delegate void ApplyMapEffectDelegate(ContentDirector* director, uint index, ushort state, ushort timelineIndex);
 
     private readonly record struct ForecastHistoryEntry(
         DateTime Timestamp,
@@ -30,7 +31,8 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     private readonly object historyLock = new();
     private readonly List<ForecastHistoryEntry> history = [];
     private readonly object sapiLock = new();
-    private readonly Hook<PacketDispatcher.Delegates.HandleActorControlPacket>? actorControlHook;
+    private readonly HypnoslotMapEffectTracker hypnoslotTracker = new();
+    private readonly Hook<ApplyMapEffectDelegate>? mapEffectHook;
     private readonly Hook<OnReceivePacketDelegate>? receivePacketHook;
 
     private object? sapiVoice;
@@ -39,30 +41,29 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     private long lastEmittedAtMs;
     private int disposeState;
 
-    public bool IsActorControlHookActive => actorControlHook is { IsEnabled: true };
+    public bool IsMapEffectHookActive => mapEffectHook is { IsEnabled: true };
     public bool IsReceivePacketHookActive => receivePacketHook is { IsEnabled: true };
 
     public TreasureForecastFeature()
     {
         try
         {
-            var actorControlAddress = (nint)PacketDispatcher.MemberFunctionPointers.HandleActorControlPacket;
-            if (actorControlAddress != nint.Zero)
+            var mapEffectAddress = (nint)ContentDirector.MemberFunctionPointers.ApplyMapEffect;
+            if (mapEffectAddress != nint.Zero)
             {
-                actorControlHook =
-                    Plugin.Interop.HookFromAddress<PacketDispatcher.Delegates.HandleActorControlPacket>(
-                        actorControlAddress,
-                        HandleActorControlDetour);
-                actorControlHook.Enable();
+                mapEffectHook = Plugin.Interop.HookFromAddress<ApplyMapEffectDelegate>(
+                    mapEffectAddress,
+                    ApplyMapEffectDetour);
+                mapEffectHook.Enable();
             }
             else
             {
-                Plugin.Log.Warning("[TreasureForecast] HandleActorControlPacket address is null.");
+                Plugin.Log.Warning("[TreasureForecast] ContentDirector.ApplyMapEffect address is null.");
             }
         }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[TreasureForecast] Failed to hook HandleActorControlPacket.");
+            Plugin.Log.Error(ex, "[TreasureForecast] Failed to hook ContentDirector.ApplyMapEffect.");
         }
 
         try
@@ -85,10 +86,11 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             Plugin.Log.Error(ex, "[TreasureForecast] Failed to hook OnReceivePacket.");
         }
 
+        Plugin.ClientState.TerritoryChanged += OnTerritoryChanged;
         Plugin.Log.Information(
-            "[TreasureForecast] Initialized (ReceivePacket={ReceiveActive}, ActorControl={ActorActive}).",
+            "[TreasureForecast] Initialized (ReceivePacket={ReceiveActive}, MapEffect={MapEffectActive}).",
             IsReceivePacketHookActive,
-            IsActorControlHookActive);
+            IsMapEffectHookActive);
     }
 
     public void Dispose()
@@ -96,8 +98,10 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         if (Interlocked.Exchange(ref disposeState, 1) != 0)
             return;
 
+        Plugin.ClientState.TerritoryChanged -= OnTerritoryChanged;
         receivePacketHook?.Dispose();
-        actorControlHook?.Dispose();
+        mapEffectHook?.Dispose();
+        hypnoslotTracker.Reset();
 
         lock (sapiLock)
         {
@@ -122,6 +126,8 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         Plugin.Log.Information("[TreasureForecast] Disposed.");
     }
 
+    private void OnTerritoryChanged(uint _) => hypnoslotTracker.Reset();
+
     private static nint ResolveOnReceivePacketAddress()
     {
         var vtable = PacketDispatcher.StaticVirtualTablePointer;
@@ -131,33 +137,13 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         return nint.Zero;
     }
 
-    private void HandleActorControlDetour(
-        uint entityId,
-        uint category,
-        uint arg1,
-        uint arg2,
-        uint arg3,
-        uint arg4,
-        uint arg5,
-        uint arg6,
-        uint arg7,
-        uint arg8,
-        GameObjectId targetId,
-        bool isRecorded)
+    private void ApplyMapEffectDetour(
+        ContentDirector* director,
+        uint index,
+        ushort state,
+        ushort timelineIndex)
     {
-        actorControlHook!.Original(
-            entityId,
-            category,
-            arg1,
-            arg2,
-            arg3,
-            arg4,
-            arg5,
-            arg6,
-            arg7,
-            arg8,
-            targetId,
-            isRecorded);
+        mapEffectHook!.Original(director, index, state, timelineIndex);
 
         if (disposeState != 0 || !Plugin.Config.Features.TreasureForecast)
             return;
@@ -165,32 +151,30 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         try
         {
             var settings = Plugin.Config.TreasureForecast;
+            if (!settings.PredictHypnoslot)
+                return;
+
             var territoryId = (ushort)Plugin.ClientState.TerritoryType;
-            if (settings.DebugLogging &&
-                category == TreasureForecastPolicy.HypnoslotActorControlCategory &&
-                TreasureForecastPolicy.IsTreasureTerritory(territoryId))
+            if (territoryId != TreasureForecastPolicy.HypnoslotTerritoryId)
+                return;
+
+            var flags = TreasureForecastPolicy.CombineMapEffectFlags(state, timelineIndex);
+            if (settings.DebugLogging)
             {
                 Plugin.Log.Information(
-                    "[TreasureForecast] ActorControl cat={Category} arg1={Arg1} arg2={Arg2} territory={Territory}.",
-                    category,
-                    arg1,
-                    arg2,
-                    territoryId);
+                    "[TreasureForecast] MapEffect index=0x{Index:X2} state=0x{State:X4} timeline=0x{Timeline:X4} flags=0x{Flags:X8}.",
+                    index,
+                    state,
+                    timelineIndex,
+                    flags);
             }
 
-            if (TreasureForecastPolicy.TryParseHypnoslotActorControl(
-                    category,
-                    arg1,
-                    territoryId,
-                    settings.PredictHypnoslot,
-                    out var result))
-            {
+            if (hypnoslotTracker.TryProcess(index, flags, Environment.TickCount64, out var result))
                 EmitResult(result, isTest: false);
-            }
         }
         catch (Exception ex)
         {
-            Plugin.Log.Warning(ex, "[TreasureForecast] Failed to inspect ActorControl packet.");
+            Plugin.Log.Warning(ex, "[TreasureForecast] Failed to inspect MapEffect.");
         }
     }
 
@@ -442,7 +426,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             value => Plugin.Config.Features.TreasureForecast = value);
         Plugin.DrawHelp(
             "在宝物库选门、转盘或巡梦金库老虎机动画播放前，实时解析服务端下发的结果并播报。\n" +
-            "支持：G8 水城、G10 运河/深层/神殿、G12 梦羽宝境/宝殿、G14 惊奇百宝城、G15 育体宝殿、G17 加加财富天坑、G18 巡梦金库。");
+            "支持：G8 水城、G10 运河/深层/神殿、G12 梦羽宝境/宝殿、G14 惊奇百宝城、G15 育体宝殿、G17 加加财富天坑、G18 巡梦金库（详细三格图案与变动）。");
 
         DrawHookStatus();
 
@@ -452,7 +436,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
 
         DrawCheckbox("选门结果预测（开门成功 / 退场）", settings.PredictGate, v => settings.PredictGate = v);
         DrawCheckbox("转盘结果预测（G10 / G12 / G15 魔物与退场）", settings.PredictWheel, v => settings.PredictWheel = v);
-        DrawCheckbox("巡梦金库老虎机预测（G18 继续 / 大奖 / 退场）", settings.PredictHypnoslot, v => settings.PredictHypnoslot = v);
+        DrawCheckbox("巡梦金库老虎机详细预测（G18 三格图案 / 变动）", settings.PredictHypnoslot, v => settings.PredictHypnoslot = v);
         DrawCheckbox("仅在已知宝物库地图内解析网络包", settings.OnlyInTreasureTerritory, v => settings.OnlyInTreasureTerritory = v);
         Plugin.DrawHelp("建议开启，可避免在非宝物库地图产生额外扫描开销。");
 
@@ -498,7 +482,10 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
                 }
             }
 
-            var sample = TreasureForecastPolicy.CreateGateResult("G17 加加财富天坑", 3, true);
+            var sample = TreasureForecastPolicy.CreateHypnoslotRollResult(
+                HypnoslotSymbol.TripleDiamond,
+                HypnoslotSymbol.Chest,
+                HypnoslotSymbol.TripleDiamond);
             Plugin.DrawDisabledWrapped(
                 $"小队预览：/p {TreasureForecastPolicy.FormatPartyMessage(sample, settings.PartyChatPrefix, settings.PartyChatSoundEffect)}");
             ImGui.Unindent();
@@ -581,7 +568,17 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         }
 
         ImGui.Spacing();
-        if (ImGui.Button("测试播报（按当前设置）"))
+        if (ImGui.Button("测试巡梦金库播报"))
+        {
+            var sample = TreasureForecastPolicy.CreateHypnoslotRollResult(
+                HypnoslotSymbol.TripleDiamond,
+                HypnoslotSymbol.Chest,
+                HypnoslotSymbol.TripleDiamond);
+            EmitResult(sample, isTest: true);
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("测试选门播报"))
         {
             var sample = TreasureForecastPolicy.CreateGateResult("G17 加加财富天坑", 3, true);
             EmitResult(sample, isTest: true);
@@ -589,7 +586,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
 
         ImGui.SameLine();
         if (ImGui.Button("仅测试语音"))
-            Speak("第3轮开门成功，准备进入下一层");
+            Speak("三钻，宝箱，三钻");
 
         ImGui.SameLine();
         if (ImGui.Button("清空记录"))
@@ -610,13 +607,13 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     private void DrawHookStatus()
     {
         var receiveOk = IsReceivePacketHookActive;
-        var actorOk = IsActorControlHookActive;
-        var color = receiveOk && actorOk
+        var mapEffectOk = IsMapEffectHookActive;
+        var color = receiveOk && mapEffectOk
             ? new Vector4(0.45f, 0.85f, 0.45f, 1f)
             : new Vector4(0.95f, 0.65f, 0.25f, 1f);
-        var status = receiveOk && actorOk
+        var status = receiveOk && mapEffectOk
             ? "网络监听状态：正常（选门 / 转盘 / 巡梦金库已就绪）"
-            : $"网络监听状态：部分就绪（选门/转盘={(receiveOk ? "正常" : "不可用")}，巡梦金库={(actorOk ? "正常" : "不可用")}）";
+            : $"网络监听状态：部分就绪（选门/转盘={(receiveOk ? "正常" : "不可用")}，巡梦金库={(mapEffectOk ? "正常" : "不可用")}）";
         ImGui.TextColored(color, status);
     }
 
