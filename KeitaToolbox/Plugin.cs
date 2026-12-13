@@ -62,6 +62,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private AutoInviteFeature? autoInviteFeature;
     private AutoLeaveFeature? autoLeaveFeature;
     private AutoTreasureOpenFeature? autoTreasureOpenFeature;
+    private TreasureForecastFeature? treasureForecastFeature;
     private AutoRefuseTradeFeature? autoRefuseTradeFeature;
     private PortraitGearSyncFeature? portraitFeature;
     private AdvancedToolsFeature? advancedToolsFeature;
@@ -148,6 +149,9 @@ public sealed partial class Plugin : IDalamudPlugin
         basicFeatures = CreateFeature("general tools", () => new BasicFeatures());
         autoInviteFeature = CreateFeature("automatic party invite", () => new AutoInviteFeature());
         autoLeaveFeature = CreateFeature("automatic duty leave", () => new AutoLeaveFeature());
+        treasureForecastFeature = CreateFeature(
+            "treasure dungeon forecast",
+            () => new TreasureForecastFeature());
         autoRefuseTradeFeature = CreateFeature(
             "automatic trade refusal",
             () => new AutoRefuseTradeFeature());
@@ -228,6 +232,7 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(portraitFeature, "portrait gear synchronization");
         DisposeFeature(autoRefuseTradeFeature, "automatic trade refusal");
         DisposeFeature(autoTreasureOpenFeature, "automatic treasure opening");
+        DisposeFeature(treasureForecastFeature, "treasure dungeon forecast");
         DisposeFeature(autoLeaveFeature, "automatic duty leave");
         DisposeFeature(autoInviteFeature, "automatic party invite");
         DisposeFeature(basicFeatures, "general tools");

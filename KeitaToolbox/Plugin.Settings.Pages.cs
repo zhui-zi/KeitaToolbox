@@ -10,7 +10,7 @@ public sealed partial class Plugin
     {
         SettingsPage.DutyAndParty => (
             "副本与组队",
-            "任务进出自动化、通关处理、组队邀请、招募过滤、交易保护与小队伪装。"),
+            "任务进出自动化、通关处理、挖宝结果预测与播报、组队邀请、招募过滤、交易保护与小队伪装。"),
         SettingsPage.CharacterAndServices => (
             "角色与虚空服务",
             "地图套装、肖像同步、铭牌查看，以及虚空修理、传唤铃、储物商店、水晶与风脉。"),
@@ -162,6 +162,15 @@ public sealed partial class Plugin
                 autoLeaveFeature?.DrawSettings();
                 ImGui.Spacing();
                 basicFeatures?.DrawAnnouncementSettings();
+            });
+
+            DrawTabItem("挖宝预测", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (treasureForecastFeature == null)
+                    DrawUnavailable("挖宝选门 / 转盘预测");
+                else
+                    treasureForecastFeature.DrawSettings();
             });
 
             DrawTabItem("组队与交易", () =>

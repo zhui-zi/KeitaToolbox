@@ -16,6 +16,7 @@
     <Compile Include="..\..\KeitaToolbox\Configuration.cs" Link="Configuration.cs" />
     <Compile Include="..\..\KeitaToolbox\OutOnALimbSearchPolicy.cs" Link="OutOnALimbSearchPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\AutoTreasureOpenPolicy.cs" Link="AutoTreasureOpenPolicy.cs" />
+    <Compile Include="..\..\KeitaToolbox\TreasureForecastPolicy.cs" Link="TreasureForecastPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\PluginSwitchingPolicy.cs" Link="PluginSwitchingPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\FloatingDockPolicy.cs" Link="FloatingDockPolicy.cs" />
   </ItemGroup>

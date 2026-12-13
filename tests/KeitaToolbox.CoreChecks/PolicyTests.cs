@@ -892,6 +892,174 @@ public sealed class PolicyTests
         Assert.AreEqual(3, stubInterface.SaveAttempts);
     }
 
+    [TestMethod]
+    public void TreasureForecastParsesGatePacketsAcrossBodyOffsets()
+    {
+        foreach (var offset in new[] { 0x00, 0x10, 0x20 })
+        {
+            var openPacket = new byte[80];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                openPacket.AsSpan(offset + 16, 4),
+                TreasureForecastPolicy.GateEventFlag);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                openPacket.AsSpan(offset + 32, 4),
+                2u);
+            openPacket[offset + 40] = 1;
+
+            Assert.IsTrue(TreasureForecastPolicy.TryParseRawPacket(
+                openPacket,
+                1209,
+                enableGate: true,
+                enableWheel: true,
+                out var openResult));
+            Assert.AreEqual(TreasureForecastEventKind.GateOpen, openResult.Kind);
+            Assert.AreEqual(3, openResult.Round);
+            Assert.IsTrue(openResult.IsSuccess);
+            Assert.AreEqual("G17 加加财富天坑", openResult.DungeonName);
+
+            openPacket[offset + 40] = 0;
+            Assert.IsTrue(TreasureForecastPolicy.TryParseRawPacket(
+                openPacket,
+                1000,
+                enableGate: true,
+                enableWheel: true,
+                out var failResult));
+            Assert.AreEqual(TreasureForecastEventKind.GateFail, failResult.Kind);
+            Assert.AreEqual(3, failResult.Round);
+            Assert.IsFalse(failResult.IsSuccess);
+            Assert.AreEqual("G14 惊奇百宝城", failResult.DungeonName);
+        }
+
+        Assert.IsFalse(TreasureForecastPolicy.TryParseRawPacket(
+            new byte[16],
+            1209,
+            enableGate: true,
+            enableWheel: true,
+            out _));
+    }
+
+    [TestMethod]
+    public void TreasureForecastParsesWheelPacketsForG10G12G15()
+    {
+        var packet = new byte[80];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+            packet.AsSpan(0x10 + 24, 4),
+            TreasureForecastPolicy.WheelG15LevelId);
+        packet[0x10 + 40] = 195;
+
+        Assert.IsTrue(TreasureForecastPolicy.TryParseRawPacket(
+            packet,
+            1123,
+            enableGate: true,
+            enableWheel: true,
+            out var special));
+        Assert.AreEqual(TreasureForecastEventKind.WheelSpecial, special.Kind);
+        Assert.IsTrue(special.IsSuccess);
+        Assert.AreEqual("G15 厄尔庇斯育体宝殿", special.DungeonName);
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+            packet.AsSpan(0x10 + 24, 4),
+            TreasureForecastPolicy.WheelG10LevelId);
+        packet[0x10 + 40] = 196;
+
+        Assert.IsTrue(TreasureForecastPolicy.TryParseRawPacket(
+            packet,
+            794,
+            enableGate: true,
+            enableWheel: true,
+            out var end));
+        Assert.AreEqual(TreasureForecastEventKind.WheelEnd, end.Kind);
+        Assert.IsFalse(end.IsSuccess);
+        Assert.AreEqual("G10 运河宝物库神殿", end.DungeonName);
+
+        Assert.IsFalse(TreasureForecastPolicy.TryParseRawPacket(
+            packet,
+            794,
+            enableGate: true,
+            enableWheel: false,
+            out _));
+    }
+
+    [TestMethod]
+    public void TreasureForecastParsesHypnoslotActorControl()
+    {
+        Assert.IsTrue(TreasureForecastPolicy.TryParseHypnoslotActorControl(
+            407,
+            157,
+            1279,
+            enableHypnoslot: true,
+            out var jackpot));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotAllSame, jackpot.Kind);
+        Assert.IsTrue(jackpot.IsSuccess);
+
+        Assert.IsTrue(TreasureForecastPolicy.TryParseHypnoslotActorControl(
+            407,
+            160,
+            1279,
+            enableHypnoslot: true,
+            out var end));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotEnd, end.Kind);
+        Assert.IsFalse(end.IsSuccess);
+
+        Assert.IsFalse(TreasureForecastPolicy.TryParseHypnoslotActorControl(
+            407,
+            157,
+            1209,
+            enableHypnoslot: true,
+            out _));
+        Assert.IsFalse(TreasureForecastPolicy.TryParseHypnoslotActorControl(
+            408,
+            157,
+            1279,
+            enableHypnoslot: true,
+            out _));
+    }
+
+    [TestMethod]
+    public void TreasureForecastDeduplicatesAndFormatsPartyAndTtsMessages()
+    {
+        var gateOpen = TreasureForecastPolicy.CreateGateResult("G17 加加财富天坑", 2, true);
+        var gateNext = TreasureForecastPolicy.CreateGateResult("G17 加加财富天坑", 3, true);
+
+        Assert.IsTrue(TreasureForecastPolicy.ShouldEmit(gateOpen, null, 1000, 0));
+        Assert.IsFalse(TreasureForecastPolicy.ShouldEmit(gateOpen, gateOpen, 1500, 1000));
+        Assert.IsTrue(TreasureForecastPolicy.ShouldEmit(gateOpen, gateOpen, 2500, 1000));
+        Assert.IsTrue(TreasureForecastPolicy.ShouldEmit(gateNext, gateOpen, 1500, 1000));
+
+        Assert.AreEqual(
+            "[挖宝预测] 第 2 轮开门成功",
+            TreasureForecastPolicy.FormatPartyMessage(gateOpen, "[挖宝预测]", 0));
+        Assert.AreEqual(
+            "[挖宝预测] 第 2 轮开门成功 <se.7>",
+            TreasureForecastPolicy.FormatPartyMessage(gateOpen, "[挖宝预测]", 7));
+        Assert.AreEqual(
+            "第 2 轮开门成功",
+            TreasureForecastPolicy.FormatPartyMessage(gateOpen, "  ", 99));
+
+        Assert.AreEqual(
+            "/tts 第2轮开门成功",
+            TreasureForecastPolicy.FormatCustomTtsCommand("/tts {text}", "第2轮开门成功\r\n"));
+        Assert.AreEqual(
+            "/edgetts speak 第2轮开门成功",
+            TreasureForecastPolicy.FormatCustomTtsCommand("/edgetts speak", "第2轮开门成功"));
+
+        var config = new Configuration
+        {
+            TreasureForecast = new TreasureForecastSettings
+            {
+                PartyChatSoundEffect = 99,
+                SapiVolume = 200,
+                SapiRate = -50,
+                CustomTtsCommand = "   ",
+            },
+        };
+        Assert.IsTrue(config.Migrate());
+        Assert.AreEqual(16, config.TreasureForecast.PartyChatSoundEffect);
+        Assert.AreEqual(100, config.TreasureForecast.SapiVolume);
+        Assert.AreEqual(-10, config.TreasureForecast.SapiRate);
+        Assert.AreEqual("/edgetts speak {text}", config.TreasureForecast.CustomTtsCommand);
+    }
+
     private sealed class StubPluginInterface : IDalamudPluginInterface
     {
         public int SaveAttempts { get; private set; }

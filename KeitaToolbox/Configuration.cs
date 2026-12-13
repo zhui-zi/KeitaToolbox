@@ -38,6 +38,7 @@ public sealed class Configuration : IPluginConfiguration
     public PartyAliasSettings PartyAlias { get; set; } = new();
     public AdventurerPlateSettings AdventurerPlate { get; set; } = new();
     public FloatingDockSettings FloatingDock { get; set; } = new();
+    public TreasureForecastSettings TreasureForecast { get; set; } = new();
 
     private const long SaveDebounceMs = 250;
     private const long SaveRetryBaseMs = 500;
@@ -252,6 +253,35 @@ public sealed class Configuration : IPluginConfiguration
         PartyAlias = Ensure(PartyAlias, ref changed);
         AdventurerPlate = Ensure(AdventurerPlate, ref changed);
         FloatingDock = Ensure(FloatingDock, ref changed);
+        TreasureForecast = Ensure(TreasureForecast, ref changed);
+        TreasureForecast.PartyChatPrefix = EnsureString(TreasureForecast.PartyChatPrefix, ref changed);
+        TreasureForecast.CustomTtsCommand = EnsureString(TreasureForecast.CustomTtsCommand, ref changed);
+        if (string.IsNullOrWhiteSpace(TreasureForecast.CustomTtsCommand))
+        {
+            TreasureForecast.CustomTtsCommand = "/edgetts speak {text}";
+            changed = true;
+        }
+
+        var clampedSoundEffect = Math.Clamp(TreasureForecast.PartyChatSoundEffect, 0, 16);
+        if (TreasureForecast.PartyChatSoundEffect != clampedSoundEffect)
+        {
+            TreasureForecast.PartyChatSoundEffect = clampedSoundEffect;
+            changed = true;
+        }
+
+        var clampedSapiVolume = Math.Clamp(TreasureForecast.SapiVolume, 0, 100);
+        if (TreasureForecast.SapiVolume != clampedSapiVolume)
+        {
+            TreasureForecast.SapiVolume = clampedSapiVolume;
+            changed = true;
+        }
+
+        var clampedSapiRate = Math.Clamp(TreasureForecast.SapiRate, -10, 10);
+        if (TreasureForecast.SapiRate != clampedSapiRate)
+        {
+            TreasureForecast.SapiRate = clampedSapiRate;
+            changed = true;
+        }
         FloatingDock.BarLabel = EnsureString(FloatingDock.BarLabel, ref changed);
         if (string.IsNullOrWhiteSpace(FloatingDock.BarLabel))
         {
@@ -477,7 +507,37 @@ public sealed class FeatureSwitches
     public bool FashionReportAssistant { get; set; } = true;
     public bool AutoOutOnALimb { get; set; }
     public bool AutoTreasureOpen { get; set; }
+    public bool TreasureForecast { get; set; }
     public bool AdventurerPlate { get; set; } = true;
+}
+
+public enum TreasureForecastTtsMode
+{
+    Auto,
+    SystemSapi,
+    EdgeTts,
+    CustomCommand,
+}
+
+[Serializable]
+public sealed class TreasureForecastSettings
+{
+    public bool PredictGate { get; set; } = true;
+    public bool PredictWheel { get; set; } = true;
+    public bool PredictHypnoslot { get; set; } = true;
+    public bool OnlyInTreasureTerritory { get; set; } = true;
+    public bool SendToLocalChat { get; set; } = true;
+    public bool SendToPartyChat { get; set; }
+    public string PartyChatPrefix { get; set; } = "[挖宝预测]";
+    public int PartyChatSoundEffect { get; set; }
+    public bool ShowToast { get; set; } = true;
+    public bool ShowNotification { get; set; }
+    public bool EnableTts { get; set; } = true;
+    public TreasureForecastTtsMode TtsMode { get; set; } = TreasureForecastTtsMode.Auto;
+    public int SapiVolume { get; set; } = 100;
+    public int SapiRate { get; set; } = 1;
+    public string CustomTtsCommand { get; set; } = "/edgetts speak {text}";
+    public bool DebugLogging { get; set; }
 }
 
 [Serializable]
