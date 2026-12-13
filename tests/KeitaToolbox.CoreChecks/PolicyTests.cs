@@ -985,6 +985,15 @@ public sealed class PolicyTests
     {
         var tracker = new HypnoslotMapEffectTracker();
 
+        // Pre-interaction preview (00020001) BEFORE clicking machine, followed by post-interaction reveal (00200010)
+        Assert.IsFalse(tracker.TryProcess(0x02, 0x00020001, 500, out _));
+        Assert.IsFalse(tracker.TryProcess(0x0B, 0x00020001, 500, out _));
+        Assert.IsTrue(tracker.TryProcess(0x10, 0x00020001, 500, out var preview));
+        Assert.AreEqual(TreasureForecastEventKind.HypnoslotPreview, preview.Kind);
+        Assert.IsTrue(preview.IsSuccess);
+        Assert.AreEqual("预告：三钻 / 宝箱 / 三钻", preview.Summary);
+        Assert.AreEqual("下轮预告，三钻，宝箱，三钻", preview.TtsText);
+
         // Mixed spin from real G18 log: 02 (三钻), 0B (宝箱), 10 (三钻)
         Assert.IsFalse(tracker.TryProcess(0x02, 0x00200010, 1000, out _));
         Assert.IsFalse(tracker.TryProcess(0x0B, 0x00200010, 1400, out _));
@@ -993,6 +1002,7 @@ public sealed class PolicyTests
         Assert.IsTrue(mixed.IsSuccess);
         Assert.AreEqual("三钻 / 宝箱 / 三钻", mixed.Summary);
         Assert.AreEqual("三钻，宝箱，三钻", mixed.TtsText);
+        Assert.IsTrue(TreasureForecastPolicy.ShouldEmit(mixed, preview, 1800, 500));
 
         // Triple SmallDiamond using 0x1C variant with 00400010 reveal flag
         Assert.IsFalse(tracker.TryProcess(0x01, 0x00200010, 5000, out _));
