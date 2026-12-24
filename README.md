@@ -14,4 +14,4 @@ Install through the [DalamudPlugins repository](https://github.com/zhui-zi/Dalam
 
 ## License
 
-Original work by zhui-zi is licensed under [MITNC-1.0](LICENSE). Third-party code retains its original licenses.
+Project source is licensed under the [MIT License](LICENSE). Bundled third-party components remain subject to their respective licenses.
