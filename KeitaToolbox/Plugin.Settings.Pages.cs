@@ -429,9 +429,9 @@ public sealed partial class Plugin
         }
 
         ImGui.Spacing();
-        if (ImGui.CollapsingHeader("开源许可", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("软件许可", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            DrawWrapped("KeitaToolbox 源代码采用 MIT License 开源，随附的第三方组件适用其各自的许可证。完整许可文本见项目仓库中的 LICENSE 文件。");
+            DrawWrapped("KeitaToolbox 中由 zhui-zi 原创的代码采用 MITNC-1.0 许可证。第三方代码保留原有许可。完整条款见项目仓库中的 LICENSE 文件。");
         }
     }
 
