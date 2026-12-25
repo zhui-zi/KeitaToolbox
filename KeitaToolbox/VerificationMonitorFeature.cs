@@ -49,10 +49,11 @@ internal sealed class VerificationMonitorFeature : IDisposable
         new(
             "PvPAuto",
             "pvpauto",
-            ReaderKind.NekoVerifier,
+            ReaderKind.PvpAuto,
             "认证频道",
             "discord://-/channels/1090192543486054420/1276021202636374089",
-            "https://discord.com/channels/1090192543486054420/1276021202636374089"),
+            "https://discord.com/channels/1090192543486054420/1276021202636374089",
+            ["FFXIVPVPAuto"]),
         new(
             "NyaDraw",
             "NyaDraw",
@@ -199,10 +200,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
         foreach (var target in orderedTargets)
         {
             ImGui.PushID(target.InternalName);
-            var installedPlugin = Plugin.PluginInterface.InstalledPlugins.FirstOrDefault(
-                plugin => plugin.InternalName.Equals(
-                    target.InternalName,
-                    StringComparison.OrdinalIgnoreCase));
+            var installedPlugin = FindInstalledPlugin(target);
             var canOpenSettings = installedPlugin is { IsLoaded: true } &&
                                   (installedPlugin.HasConfigUi || installedPlugin.HasMainUi);
             if (!canOpenSettings)
@@ -361,10 +359,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
 
     private VerificationState ReadTarget(VerificationTarget target)
     {
-        var exposedPlugin = Plugin.PluginInterface.InstalledPlugins.FirstOrDefault(
-            plugin => plugin.InternalName.Equals(
-                target.InternalName,
-                StringComparison.OrdinalIgnoreCase));
+        var exposedPlugin = FindInstalledPlugin(target);
         if (exposedPlugin == null)
             return new VerificationState(target, VerificationStatus.NotInstalled);
         if (!exposedPlugin.IsLoaded)
@@ -373,10 +368,16 @@ internal sealed class VerificationMonitorFeature : IDisposable
         try
         {
             var assemblyCandidates = AppDomain.CurrentDomain.GetAssemblies()
-                .Where(candidate => candidate.GetName().Name?.Equals(
-                    target.InternalName,
-                    StringComparison.OrdinalIgnoreCase) == true)
-                .OrderByDescending(candidate => candidate.GetName().Version)
+                .Where(candidate =>
+                    candidate.GetName().Name?.Equals(
+                        exposedPlugin.InternalName,
+                        StringComparison.OrdinalIgnoreCase) == true ||
+                    target.MatchesInternalName(candidate.GetName().Name))
+                .OrderByDescending(candidate =>
+                    candidate.GetName().Name?.Equals(
+                        exposedPlugin.InternalName,
+                        StringComparison.OrdinalIgnoreCase) == true)
+                .ThenByDescending(candidate => candidate.GetName().Version)
                 .ToArray();
             var assembly = assemblyCandidates.FirstOrDefault(candidate =>
                                GetPluginInstance(exposedPlugin, candidate) != null) ??
@@ -388,6 +389,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
             {
                 ReaderKind.DailyRoutines => ReadDailyRoutines(assembly),
                 ReaderKind.NekoVerifier => ReadNekoVerifier(assembly),
+                ReaderKind.PvpAuto => ReadPvpAuto(assembly),
                 ReaderKind.KodakkuAssist => ReadKodakkuAssist(assembly),
                 ReaderKind.OmniToolbox => ReadOmniToolbox(assembly, exposedPlugin),
                 _ => null,
@@ -631,6 +633,96 @@ internal sealed class VerificationMonitorFeature : IDisposable
         return null;
     }
 
+    private static ExpiryReadResult? ReadPvpAuto(Assembly assembly)
+    {
+        const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        const BindingFlags instanceFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        var verifyManagerType = assembly.GetType("FFXIVPVPAuto.Verification.VerifyManager", false);
+        var authStateType = assembly.GetType("FFXIVPVPAuto.Verification.AuthState", false);
+        if (verifyManagerType == null && authStateType == null)
+            return ReadNekoVerifier(assembly);
+
+        var expiries = new List<DateTimeOffset>();
+        var manager = verifyManagerType == null
+            ? null
+            : TryGetStaticPropertyValue(verifyManagerType, "Instance", staticFlags) ??
+              GetSingleton(verifyManagerType);
+        if (manager != null)
+        {
+            var credentials = manager.GetType().GetProperty("Credentials", instanceFlags)?.GetValue(manager) as IEnumerable;
+            if (credentials == null)
+            {
+                var dictField = GetAllFields(manager.GetType())
+                    .FirstOrDefault(field => field.Name == "_credentialInstances");
+                var dict = dictField != null ? TryGetValue(dictField, manager) : null;
+                credentials = dict?.GetType().GetProperty("Values")?.GetValue(dict) as IEnumerable;
+            }
+
+            if (credentials != null)
+            {
+                foreach (var credential in credentials)
+                {
+                    if (credential == null)
+                        continue;
+
+                    var expiredValue = credential.GetType()
+                        .GetProperty("ExpiredTime", instanceFlags)
+                        ?.GetValue(credential);
+                    if (expiredValue is DateTime expiry && expiry.Year >= 2000)
+                        expiries.Add(ToDateTimeOffset(expiry));
+                    else if (expiredValue is DateTimeOffset expiryOffset && expiryOffset.Year >= 2000)
+                        expiries.Add(expiryOffset);
+                }
+            }
+        }
+
+        if (authStateType != null)
+        {
+            if (TryGetStaticPropertyValue(authStateType, "IsFallbackAuthorized", staticFlags) as bool? == true &&
+                TryGetStaticPropertyValue(authStateType, "FallbackExpiresAt", staticFlags) is DateTimeOffset fallbackExpiry &&
+                fallbackExpiry.Year >= 2000)
+            {
+                expiries.Add(fallbackExpiry);
+            }
+
+            if (TryGetStaticPropertyValue(authStateType, "IsTestCodeAuthorized", staticFlags) as bool? == true &&
+                TryGetStaticPropertyValue(authStateType, "TestCode", staticFlags) is { } testCodeState &&
+                testCodeState.GetType().GetProperty("QualificationExpiresAt", instanceFlags)?.GetValue(testCodeState)
+                    is DateTimeOffset testCodeExpiry &&
+                testCodeExpiry.Year >= 2000)
+            {
+                expiries.Add(testCodeExpiry);
+            }
+        }
+
+        if (expiries.Count > 0)
+        {
+            var expiry = expiries.Max();
+            return expiry.Year >= DateTimeOffset.Now.Year + 20
+                ? new ExpiryReadResult(null, IsIndefinite: true)
+                : new ExpiryReadResult(expiry);
+        }
+
+        if (authStateType != null)
+        {
+            var isEffective = TryGetStaticPropertyValue(authStateType, "IsEffectivelyAuthorized", staticFlags) as bool?;
+            var isAuthorized = TryGetStaticPropertyValue(authStateType, "IsAuthorized", staticFlags) as bool?;
+            if (isEffective == true || isAuthorized == true)
+                return new ExpiryReadResult(null, IsValidWithoutExpiry: true);
+
+            var isConnected = TryGetStaticPropertyValue(authStateType, "IsConnected", staticFlags) as bool?;
+            var nekoStatus = TryGetStaticPropertyValue(authStateType, "NekoStatus", staticFlags)?.ToString();
+            if (isConnected == false ||
+                string.Equals(nekoStatus, "Unavailable", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ExpiryReadResult(null, IsServiceUnavailable: true);
+            }
+        }
+
+        return null;
+    }
+
     private static ExpiryReadResult? ReadNekoVerifier(Assembly assembly)
     {
         var candidates = new List<NekoCandidate>();
@@ -793,11 +885,14 @@ internal sealed class VerificationMonitorFeature : IDisposable
                       states.Any(state => IsTargetInstalled(state.Target));
     }
 
+    private static IExposedPlugin? FindInstalledPlugin(VerificationTarget target) =>
+        Plugin.PluginInterface.InstalledPlugins
+            .Where(plugin => target.MatchesInternalName(plugin.InternalName))
+            .OrderByDescending(plugin => plugin.IsLoaded)
+            .FirstOrDefault();
+
     private static bool IsTargetInstalled(VerificationTarget target) =>
-        Plugin.PluginInterface.InstalledPlugins.Any(plugin =>
-            plugin.InternalName.Equals(
-                target.InternalName,
-                StringComparison.OrdinalIgnoreCase));
+        FindInstalledPlugin(target) != null;
 
     private void SendDueReminder(DateTimeOffset now)
     {
@@ -1122,6 +1217,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
     {
         DailyRoutines,
         NekoVerifier,
+        PvpAuto,
         KodakkuAssist,
         OmniToolbox,
     }
@@ -1144,7 +1240,15 @@ internal sealed class VerificationMonitorFeature : IDisposable
         ReaderKind Reader,
         string? DiscordName,
         string? DiscordUri,
-        string? WebUrl);
+        string? WebUrl,
+        IReadOnlyList<string>? AlternateInternalNames = null)
+    {
+        public bool MatchesInternalName(string? internalName) =>
+            !string.IsNullOrWhiteSpace(internalName) &&
+            (internalName.Equals(InternalName, StringComparison.OrdinalIgnoreCase) ||
+             (AlternateInternalNames?.Any(alias =>
+                 internalName.Equals(alias, StringComparison.OrdinalIgnoreCase)) ?? false));
+    }
 
     private sealed record VerificationState(
         VerificationTarget Target,

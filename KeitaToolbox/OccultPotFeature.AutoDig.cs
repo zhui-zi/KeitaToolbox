@@ -2767,11 +2767,52 @@ internal sealed partial class OccultPotFeature
             ExecuteCommandManager.Instance().ExecuteCommand(ExecuteCommandFlag.Dismount);
     }
 
-    private static void VnavMoveTo(Vector3 position) =>
-        ChatManager.Instance().SendMessage(FormattableString.Invariant($"/vnav moveto {position.X} {position.Y} {position.Z}"));
+    private static void VnavMoveTo(Vector3 position)
+    {
+        try
+        {
+            Plugin.PluginInterface
+                  .GetIpcSubscriber<Vector3, bool, bool>("vnavmesh.SimpleMove.PathfindAndMoveTo")
+                  .InvokeFunc(position, false);
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (Plugin.CommandManager.Commands.ContainsKey("/vnav"))
+            {
+                ChatManager.Instance().SendMessage(
+                    FormattableString.Invariant($"/vnav moveto {position.X} {position.Y} {position.Z}"));
+                return;
+            }
 
-    private static void VnavStop() =>
-        ChatManager.Instance().SendMessage("/vnav stop");
+            DService.Instance().Log.Warning(
+                ex,
+                "[KeitaToolbox.MagicPot] Failed to start vnavmesh pathfinding via IPC.");
+        }
+    }
+
+    private static void VnavStop()
+    {
+        try
+        {
+            Plugin.PluginInterface
+                  .GetIpcSubscriber<object?>("vnavmesh.Path.Stop")
+                  .InvokeAction();
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (Plugin.CommandManager.Commands.ContainsKey("/vnav"))
+            {
+                ChatManager.Instance().SendMessage("/vnav stop");
+                return;
+            }
+
+            DService.Instance().Log.Warning(
+                ex,
+                "[KeitaToolbox.MagicPot] Failed to stop vnavmesh pathfinding via IPC.");
+        }
+    }
 
     private static bool Arrived(Vector3 position, float tolerance)
     {
