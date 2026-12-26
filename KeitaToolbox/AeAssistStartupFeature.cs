@@ -12,8 +12,8 @@ namespace KeitaToolbox;
 
 internal sealed class AeAssistStartupFeature : IDisposable
 {
-    private const string LoaderInternalName = "AEAssistV3";
     private const long UpdateIntervalMs = 250;
+    private const long AutoLoadGraceMs = 3_000;
     private const long LoaderTimeoutMs = 60_000;
     private const long CheckTimeoutMs = 90_000;
     private const long UpdateTimeoutMs = 180_000;
@@ -29,6 +29,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
             .Select(field => (OpCode)field.GetValue(null)!)
             .ToDictionary(opCode => opCode.Value);
 
+    private readonly Func<bool> switcherControlsAeAssist;
     private object? loader;
     private Type? loaderType;
     private FieldInfo? pendingFilesField;
@@ -44,7 +45,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
     private MethodInfo? submitVerificationMethod;
     private List<VerificationCandidate> verificationCandidates = [];
     private int verificationCandidateIndex;
-    private bool enableCommandSent;
+    private string? requestedPlugin;
     private bool checkRetrySent;
     private bool updateRequested;
     private bool completionReported;
@@ -54,8 +55,9 @@ internal sealed class AeAssistStartupFeature : IDisposable
     private StartupState state;
     private string status = string.Empty;
 
-    public AeAssistStartupFeature()
+    public AeAssistStartupFeature(Func<bool> switcherControlsAeAssist)
     {
+        this.switcherControlsAeAssist = switcherControlsAeAssist;
         Plugin.Framework.Update += OnUpdate;
         Restart();
     }
@@ -71,7 +73,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
             return;
 
         var enabled = Plugin.Config.AeAssistStartup.Enabled;
-        if (ImGui.Checkbox("游戏启动后自动更新、加载并验证 AEAssist", ref enabled))
+        if (ImGui.Checkbox("游戏启动后自动加载 AEAssist", ref enabled))
         {
             Plugin.Config.AeAssistStartup.Enabled = enabled;
             Plugin.Config.Save();
@@ -90,9 +92,8 @@ internal sealed class AeAssistStartupFeature : IDisposable
             Restart();
 
         Plugin.DrawHelp(
-            "依次使用 AEAssist Loader 自带的检查更新、下载更新和加载入口。"
-            + "登录角色后读取 AEAssist 自己保存的码，高级码优先，失败时回退到其他已保存码；"
-            + "工具箱不会保存或输出验证码。");
+            "优先使用已加载的版本。两版都未加载时优先启用 AEAssist4，由 Dalamud 管理更新。"
+            + "AEAssist V3 使用自带的加载器更新，角色登录后用已保存的码验证，高级码优先。");
     }
 
     private void OnUpdate(IFramework _)
@@ -114,8 +115,23 @@ internal sealed class AeAssistStartupFeature : IDisposable
 
         try
         {
+            if (state is StartupState.Disabled or StartupState.Completed or StartupState.Failed)
+                return;
+            if (switcherControlsAeAssist())
+            {
+                if (state == StartupState.WaitingForSwitcher)
+                    return;
+                Restart();
+                state = StartupState.WaitingForSwitcher;
+                status = "等待 PvP 或地图插件切换结束…";
+                return;
+            }
+
             switch (state)
             {
+                case StartupState.WaitingForSwitcher:
+                    Restart();
+                    break;
                 case StartupState.WaitingForLoader:
                     UpdateWaitingForLoader(now);
                     break;
@@ -144,8 +160,23 @@ internal sealed class AeAssistStartupFeature : IDisposable
 
     private void UpdateWaitingForLoader(long now)
     {
-        if (TryGetDalamudPlugin(LoaderInternalName, out var instance))
+        var plugin = AeAssistPolicy.SelectPlugin(Plugin.PluginInterface.InstalledPlugins);
+        if (plugin is { IsLoaded: true })
         {
+            if (plugin.InternalName.Equals(AeAssistPolicy.V4, StringComparison.OrdinalIgnoreCase))
+            {
+                ReportSuccess("已完成：AEAssist4 已加载");
+                return;
+            }
+
+            var local = AeAssistPluginControl.FindLocalPlugin(plugin);
+            var instance = FindField(local?.GetType(), "instance")?.GetValue(local);
+            if (instance == null)
+            {
+                if (now >= phaseDeadline)
+                    Fail("未找到 AEAssist V3 加载器实例");
+                return;
+            }
             InitializeLoader(instance);
             if (TryFindAeAssistPlugin())
             {
@@ -157,17 +188,18 @@ internal sealed class AeAssistStartupFeature : IDisposable
             return;
         }
 
-        var installed = Plugin.PluginInterface.InstalledPlugins.FirstOrDefault(
-            item => item.InternalName.Equals(LoaderInternalName, StringComparison.OrdinalIgnoreCase));
-        if (installed != null && !installed.IsLoaded && !enableCommandSent)
+        if (now >= phaseDeadline)
         {
-            enableCommandSent = true;
-            Plugin.CommandManager.ProcessCommand($"/xlenableplugin {LoaderInternalName}");
-            status = "正在启用 AEAssist Loader…";
+            Fail(plugin == null ? "未找到 AEAssist4 或 AEAssist V3" : $"{plugin.InternalName} 加载超时");
+            return;
         }
 
-        if (now >= phaseDeadline)
-            Fail("未找到已加载的 AEAssist Loader（AEAssistV3）");
+        if (plugin != null && requestedPlugin == null && now - phaseStartedAt >= AutoLoadGraceMs &&
+            AeAssistPluginControl.TrySetEnabled(plugin, true, temporary: false))
+        {
+            requestedPlugin = plugin.InternalName;
+            status = $"正在启用 {requestedPlugin}…";
+        }
     }
 
     private void UpdateChecking(long now)
@@ -538,15 +570,17 @@ internal sealed class AeAssistStartupFeature : IDisposable
 
     private void Complete()
     {
-        state = StartupState.Completed;
         var level = TryGetVerifiedLevel();
-        status = level > 0
+        ReportSuccess(level > 0
             ? $"已完成：AEAssist 已更新、加载并通过高级码验证（Lv{level}）"
-            : "已完成：AEAssist 已更新、加载并通过通用码验证";
-        Plugin.Log.Information(
-            "AEAssist startup automation completed with verification level {Level}.",
-            level);
+            : "已完成：AEAssist 已更新、加载并通过通用码验证");
+    }
 
+    private void ReportSuccess(string message)
+    {
+        state = StartupState.Completed;
+        status = message;
+        Plugin.Log.Information("AEAssist startup automation completed: {Status}", status);
         if (!completionReported && Plugin.Config.AeAssistStartup.PrintChatMessage)
             Plugin.Chat.Print($"[Keita 工具箱] {status}");
         completionReported = true;
@@ -589,7 +623,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
         submitVerificationMethod = null;
         verificationCandidates = [];
         verificationCandidateIndex = 0;
-        enableCommandSent = false;
+        requestedPlugin = null;
         checkRetrySent = false;
         updateRequested = false;
         completionReported = false;
@@ -604,7 +638,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
 
         SetState(
             StartupState.WaitingForLoader,
-            "正在等待 AEAssist Loader…",
+            "正在等待 AEAssist…",
             LoaderTimeoutMs);
     }
 
@@ -656,54 +690,6 @@ internal sealed class AeAssistStartupFeature : IDisposable
                                member => member.Name == "CreateInstance" &&
                                          member.DeclaringType == typeof(Activator));
                 });
-
-    private static bool TryGetDalamudPlugin(string internalName, out object instance)
-    {
-        instance = null!;
-        try
-        {
-            var dalamudAssembly = Plugin.PluginInterface.GetType().Assembly;
-            var pluginManagerType = dalamudAssembly.GetType(
-                "Dalamud.Plugin.Internal.PluginManager",
-                true)!;
-            var serviceType = dalamudAssembly.GetType("Dalamud.Service`1", true)!
-                .MakeGenericType(pluginManagerType);
-            var getService = serviceType.GetMethod(
-                "Get",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            var pluginManager = getService?.Invoke(null, null);
-            var installedPlugins = pluginManagerType.GetProperty(
-                    "InstalledPlugins",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                ?.GetValue(pluginManager) as IEnumerable;
-            if (installedPlugins == null)
-                return false;
-
-            foreach (var plugin in installedPlugins)
-            {
-                if (plugin == null)
-                    continue;
-                var name = plugin.GetType().GetProperty(
-                        "InternalName",
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                    ?.GetValue(plugin) as string;
-                if (!string.Equals(name, internalName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var value = FindField(plugin.GetType(), "instance")?.GetValue(plugin);
-                if (value == null)
-                    return false;
-                instance = value;
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.Debug(ex, "Unable to inspect the Dalamud plugin manager for AEAssist.");
-        }
-
-        return false;
-    }
 
     private static FieldInfo? FindField(Type? type, string name)
     {
@@ -824,6 +810,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
     private enum StartupState
     {
         Disabled,
+        WaitingForSwitcher,
         WaitingForLoader,
         Checking,
         Updating,

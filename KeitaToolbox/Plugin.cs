@@ -181,7 +181,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         aeAssistStartupFeature = CreateFeature(
             "AEAssist startup automation",
-            () => new AeAssistStartupFeature());
+            () => new AeAssistStartupFeature(() => basicFeatures?.AeAssistStartupBlocked == true));
         verificationMonitorFeature = CreateFeature(
             "plugin verification monitor",
             () => new VerificationMonitorFeature());

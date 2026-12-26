@@ -44,13 +44,15 @@ internal static class FloatingDockPolicy
 {
     internal const string TrayWindowName = "悬浮窗收纳###KeitaToolboxFloatingDockTray";
     internal const string FloatingButtonWindowName = "Keita 工具箱悬浮按钮###KeitaToolboxFloatingButton";
+    private const string AeAssistDock = "AEAssist4###MainWindowDock";
+    private const string AeAssistShortcut = "AEAssistShortcut";
 
     internal static readonly FloatingDockPreset[] BuiltInPresets =
     [
         new(FloatingButtonWindowName, "Keita 工具箱"),
         new("ACT Launcher###DalamudActCompatLauncher", "DalamudACT"),
         new("KodakkuAssistShortcut", "KodakkuAssist"),
-        new("AEAssistShortcut", "AEAssist"),
+        new(AeAssistDock, "AEAssist"),
         new("FastTeleportPanel-SmallIcon", "快捷传送"),
     ];
 
@@ -94,6 +96,33 @@ internal static class FloatingDockPolicy
         return index >= 0 ? windowName[index..] : string.Empty;
     }
 
+    // MainWindowDock is not unique to AEAssist. Match both versions by full name.
+    private static (string? Alias, string StableId) GetAlternateMatches(string pattern) =>
+        pattern switch
+        {
+            AeAssistDock => (AeAssistShortcut, string.Empty),
+            AeAssistShortcut => (AeAssistDock, string.Empty),
+            _ => (null, ExtractStableId(pattern)),
+        };
+
+    internal static IEnumerable<(FloatingDockEntry Entry, string Key, string StableId)> GetWindowRules(
+        List<FloatingDockEntry> entries)
+    {
+        foreach (var entry in entries)
+        {
+            var key = NormalizeWindowPattern(entry.WindowName);
+            if (!entry.Enabled || key.Length == 0)
+                continue;
+
+            var (alias, stableId) = GetAlternateMatches(key);
+            yield return (entry, key, stableId);
+
+            // An explicit entry owns its window even when disabled.
+            if (alias != null && !entries.Exists(other => NormalizeWindowPattern(other.WindowName) == alias))
+                yield return (entry, alias, string.Empty);
+        }
+    }
+
     internal static bool MatchesWindow(string? pattern, string? actualWindowName)
     {
         var normalizedPattern = NormalizeWindowPattern(pattern);
@@ -103,7 +132,10 @@ internal static class FloatingDockPolicy
         if (string.Equals(normalizedPattern, actualWindowName, StringComparison.Ordinal))
             return true;
 
-        var patternStableId = ExtractStableId(normalizedPattern);
+        var (alias, patternStableId) = GetAlternateMatches(normalizedPattern);
+        if (alias != null)
+            return string.Equals(alias, actualWindowName, StringComparison.Ordinal);
+
         if (patternStableId.Length > 3)
         {
             var actualStableId = ExtractStableId(actualWindowName);

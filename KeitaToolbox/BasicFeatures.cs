@@ -12,6 +12,7 @@ using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.DutyState;
 using Dalamud.Game.Gui.PartyFinder.Types;
+using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -36,6 +37,8 @@ internal sealed unsafe class BasicFeatures : IDisposable
     private readonly Dictionary<MapRule, MapRuleEditorState> mapRuleEditors = [];
     private readonly Dictionary<string, bool> pluginSwitcherOriginalStates =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IExposedPlugin> aeAssistSwitchTargets =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly BocchiBmrCleanupPolicy bocchiBmrCleanupPolicy = new();
     private string pendingRecruitment = string.Empty;
     private string commenceSearch = string.Empty;
@@ -50,6 +53,8 @@ internal sealed unsafe class BasicFeatures : IDisposable
     private nint gameWindow;
     private bool? lastInPvp;
     private MapRule? appliedMapRule;
+
+    internal bool AeAssistStartupBlocked { get; private set; }
 
     public BasicFeatures()
     {
@@ -336,7 +341,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
             item => ParseList(item.Territories)
                 .Any(value => uint.TryParse(value, out var id) && id == territory));
         var ruleChanged = !ReferenceEquals(rule, appliedMapRule);
-        if (!ruleChanged && !contextChanged && pluginSwitcherOriginalStates.Count == 0)
+        if (!ruleChanged && !contextChanged && !inPvp && pluginSwitcherOriginalStates.Count == 0)
             return;
 
         appliedMapRule = rule;
@@ -361,11 +366,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
         var rules = new List<PluginSwitchRule>();
         if (lastInPvp == true)
-        {
-            rules.Add(new PluginSwitchRule(
-                Plugin.Config.PluginSwitcher.DisableInPvp,
-                Plugin.Config.PluginSwitcher.EnableInPvp));
-        }
+            rules.Add(GetPvpRule());
 
         if (appliedMapRule != null)
         {
@@ -378,9 +379,60 @@ internal sealed unsafe class BasicFeatures : IDisposable
         var changes = PluginSwitchingPolicy.PlanChanges(
             pluginSwitcherOriginalStates,
             desiredStates,
-            GetPluginState);
+            GetSwitchState);
+        foreach (var name in aeAssistSwitchTargets.Keys.ToArray())
+        {
+            if (!pluginSwitcherOriginalStates.ContainsKey(name))
+                aeAssistSwitchTargets.Remove(name);
+        }
+
+        AeAssistStartupBlocked = aeAssistSwitchTargets.Keys.Any(name =>
+            !desiredStates.TryGetValue(name, out var enabled) || !enabled);
         foreach (var change in changes)
-            SetPluginState(change.InternalName, change.Enabled);
+        {
+            if (!aeAssistSwitchTargets.TryGetValue(change.InternalName, out var target))
+            {
+                SetPluginState(change.InternalName, change.Enabled);
+                continue;
+            }
+
+            try
+            {
+                AeAssistPluginControl.TrySetEnabled(target, change.Enabled, temporary: true);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.Warning(ex, "Could not switch {PluginName}.", change.InternalName);
+            }
+        }
+    }
+
+    private PluginSwitchRule GetPvpRule() => AeAssistPolicy.ResolvePvpRule(
+        new PluginSwitchRule(Plugin.Config.PluginSwitcher.DisableInPvp, Plugin.Config.PluginSwitcher.EnableInPvp),
+        Plugin.PluginInterface.InstalledPlugins,
+        pluginSwitcherOriginalStates);
+
+    private bool? GetSwitchState(string internalName)
+    {
+        if (!AeAssistPolicy.Matches(internalName))
+            return GetPluginState(internalName);
+
+        // Keep the selected installation through the temporary unload and restore.
+        if (aeAssistSwitchTargets.TryGetValue(internalName, out var target))
+        {
+            if (Plugin.PluginInterface.InstalledPlugins.Any(item => ReferenceEquals(item.Manifest, target.Manifest)))
+                return target.IsLoaded;
+
+            pluginSwitcherOriginalStates.Remove(internalName);
+            aeAssistSwitchTargets.Remove(internalName);
+            return null;
+        }
+
+        target = AeAssistPolicy.SelectPlugin(Plugin.PluginInterface.InstalledPlugins, internalName);
+        if (target == null)
+            return null;
+        aeAssistSwitchTargets.Add(internalName, target);
+        return target.IsLoaded;
     }
 
     private static bool? GetPluginState(string internalName)
@@ -741,16 +793,17 @@ internal sealed unsafe class BasicFeatures : IDisposable
             Plugin.Config.Features.PvpPluginSwitcher,
             value => Plugin.Config.Features.PvpPluginSwitcher = value);
 
+        var pvpRule = GetPvpRule();
         DrawPluginSelector(
             "PvpDisablePlugins",
             "进入 PvP 时禁用",
-            Plugin.Config.PluginSwitcher.DisableInPvp,
+            pvpRule.DisableList,
             value => Plugin.Config.PluginSwitcher.DisableInPvp = value,
             ref pvpDisablePluginSearch);
         DrawPluginSelector(
             "PvpEnablePlugins",
             "进入 PvP 时启用",
-            Plugin.Config.PluginSwitcher.EnableInPvp,
+            pvpRule.EnableList,
             value => Plugin.Config.PluginSwitcher.EnableInPvp = value,
             ref pvpEnablePluginSearch);
 
@@ -840,12 +893,16 @@ internal sealed unsafe class BasicFeatures : IDisposable
                 true))
         {
             var normalizedSearch = search.Trim();
+            var listedAeAssist = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var plugin in Plugin.PluginInterface.InstalledPlugins
                          .Where(item => !item.InternalName.Equals(
                              Plugin.PluginInterface.InternalName,
                              StringComparison.OrdinalIgnoreCase))
                          .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
             {
+                if (AeAssistPolicy.Matches(plugin.InternalName) && !listedAeAssist.Add(plugin.InternalName))
+                    continue;
+
                 if (!string.IsNullOrWhiteSpace(normalizedSearch) &&
                     !plugin.Name.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase) &&
                     !plugin.InternalName.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase))

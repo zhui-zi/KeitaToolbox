@@ -751,6 +751,65 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
+    public void FloatingDockMatchesOnlyAeAssistIconNames()
+    {
+        const string current = "AEAssist4###MainWindowDock";
+        const string legacy = "AEAssistShortcut";
+        var preset = FloatingDockPolicy.BuiltInPresets.Single(item => item.DisplayName == "AEAssist");
+        Assert.AreEqual(current, preset.WindowName);
+        foreach (var pattern in new[] { current, legacy })
+        {
+            Assert.IsTrue(FloatingDockPolicy.MatchesWindow(pattern, current));
+            Assert.IsTrue(FloatingDockPolicy.MatchesWindow(pattern, legacy));
+            Assert.IsFalse(FloatingDockPolicy.MatchesWindow(pattern, "Other###MainWindowDock"));
+            Assert.IsFalse(FloatingDockPolicy.MatchesWindow(pattern, "AEAssist4##MainWindow"));
+            Assert.AreEqual("AEAssist", FloatingDockPolicy.SuggestDisplayName(pattern));
+        }
+    }
+
+    [TestMethod]
+    public void FloatingDockAssignsIndependentSlotsToBothAeAssistVersions()
+    {
+        var current = new FloatingDockEntry { WindowName = "AEAssist4###MainWindowDock" };
+        var legacy = new FloatingDockEntry { WindowName = "AEAssistShortcut" };
+        foreach (var entry in new[] { current, legacy })
+        {
+            var rules = FloatingDockPolicy.GetWindowRules([entry]).ToArray();
+            Assert.HasCount(2, rules);
+            Assert.IsTrue(rules.All(rule => rule.Entry == entry && rule.StableId.Length == 0));
+            Assert.IsTrue(rules.Any(rule => rule.Key == current.WindowName));
+            Assert.IsTrue(rules.Any(rule => rule.Key == legacy.WindowName));
+        }
+
+        var separate = FloatingDockPolicy.GetWindowRules([current, legacy]).ToArray();
+        Assert.HasCount(2, separate);
+        Assert.IsTrue(separate.All(rule => rule.Key == rule.Entry.WindowName));
+
+        current.Enabled = false;
+        var remaining = FloatingDockPolicy.GetWindowRules([current, legacy]).Single();
+        Assert.AreEqual(legacy.WindowName, remaining.Key);
+    }
+
+    [TestMethod]
+    public void FloatingDockKeepsExistingAeAssistEntryWhenSeedingPresets()
+    {
+        var config = new Configuration();
+        config.FloatingDock.Entries.Add(new FloatingDockEntry
+        {
+            WindowName = "AEAssistShortcut",
+            DisplayName = "Custom",
+            Enabled = false,
+        });
+
+        config.Migrate();
+
+        var entry = config.FloatingDock.Entries.Single(item =>
+            FloatingDockPolicy.MatchesWindow(item.WindowName, "AEAssist4###MainWindowDock"));
+        Assert.AreEqual("Custom", entry.DisplayName);
+        Assert.IsFalse(entry.Enabled);
+    }
+
+    [TestMethod]
     public void FloatingDockFiltersLikelyFloatingButtons()
     {
         var viewport = new Vector2(1920f, 1080f);

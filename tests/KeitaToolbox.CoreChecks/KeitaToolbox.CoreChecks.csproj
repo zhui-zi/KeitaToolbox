@@ -7,6 +7,7 @@
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\KeitaToolbox\AeAssistPolicy.cs" Link="AeAssistPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\AutomationPolicies.cs" Link="AutomationPolicies.cs" />
     <Compile Include="..\..\KeitaToolbox\AggroAvoidancePolicy.cs" Link="AggroAvoidancePolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\AdvancedUtilityPolicy.cs" Link="AdvancedUtilityPolicy.cs" />

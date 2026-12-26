@@ -126,9 +126,10 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
         if (!Plugin.Config.FloatingDock.Enabled || string.IsNullOrEmpty(windowName))
             return false;
 
-        foreach (var entry in Plugin.Config.FloatingDock.Entries)
+        foreach (var rule in compiledRules.Rules)
         {
-            if (entry.Enabled && FloatingDockPolicy.MatchesWindow(entry.WindowName, windowName))
+            if (rule.Key == windowName ||
+                (rule.StableIdUtf8 != null && FloatingDockPolicy.MatchesWindow(rule.Key, windowName)))
                 return true;
         }
 
@@ -614,13 +615,9 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
             return;
 
         var activeWindows = new List<ImGuiWindowPtr>();
-        foreach (var entry in Plugin.Config.FloatingDock.Entries)
+        foreach (var rule in compiledRules.Rules)
         {
-            if (!entry.Enabled)
-                continue;
-
-            var key = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
-            if (!runtimeStates.TryGetValue(key, out var state) || !IsStateActive(state, ctx->FrameCount))
+            if (!runtimeStates.TryGetValue(rule.Key, out var state) || !IsStateActive(state, ctx->FrameCount))
                 continue;
 
             var win = ResolveRuntimeWindow(ctx, state);
@@ -819,19 +816,12 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
 
         var settings = Plugin.Config.FloatingDock;
         var activeItems = new List<FloatingDockSlotInput>();
-        foreach (var entry in settings.Entries)
+        foreach (var rule in compiledRules.Rules)
         {
-            if (!entry.Enabled)
+            if (!runtimeStates.TryGetValue(rule.Key, out var state) || !IsStateActive(state, currentFrame))
                 continue;
 
-            var key = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
-            if (!runtimeStates.TryGetValue(key, out var state) || !IsStateActive(state, currentFrame))
-                continue;
-
-            var label = string.IsNullOrWhiteSpace(entry.DisplayName)
-                ? FloatingDockPolicy.SuggestDisplayName(entry.WindowName)
-                : entry.DisplayName;
-            activeItems.Add(new FloatingDockSlotInput(key, label, state.MeasuredSize));
+            activeItems.Add(new FloatingDockSlotInput(rule.Key, rule.DisplayName, state.MeasuredSize));
         }
 
         var (liveMin, liveMax) = GetResolvedDtrBounds();
@@ -943,18 +933,12 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
         if (currentFrame < 0)
             return result;
 
-        foreach (var entry in Plugin.Config.FloatingDock.Entries)
+        foreach (var rule in compiledRules.Rules)
         {
-            if (!entry.Enabled)
+            if (!runtimeStates.TryGetValue(rule.Key, out var state) || !IsStateActive(state, currentFrame))
                 continue;
 
-            var key = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
-            if (!runtimeStates.TryGetValue(key, out var state) || !IsStateActive(state, currentFrame))
-                continue;
-
-            result.Add(string.IsNullOrWhiteSpace(entry.DisplayName)
-                ? FloatingDockPolicy.SuggestDisplayName(entry.WindowName)
-                : entry.DisplayName);
+            result.Add(rule.DisplayName);
         }
 
         return result;
@@ -982,10 +966,8 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            var key = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
-            var isActive = runtimeStates.TryGetValue(key, out var state) &&
-                           currentFrame >= 0 &&
-                           IsStateActive(state, currentFrame);
+            var state = GetActiveState(entry, currentFrame);
+            var isActive = state != null;
 
             ImGui.PushID(i);
             try
@@ -995,7 +977,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
                 {
                     entry.Enabled = enabled;
                     if (!enabled)
-                        RestoreWindowByKey(key);
+                        RestoreEntryWindows(entry);
                     rulesDirty = true;
                 }
 
@@ -1073,9 +1055,8 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
 
         if (removeIndex >= 0 && removeIndex < entries.Count)
         {
-            var removedKey = FloatingDockPolicy.NormalizeWindowPattern(entries[removeIndex].WindowName);
+            RestoreEntryWindows(entries[removeIndex]);
             entries.RemoveAt(removeIndex);
-            RestoreWindowByKey(removedKey);
             rulesDirty = true;
         }
 
@@ -1274,20 +1255,12 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
         var list = new List<CompiledRule>();
         var hashes = new HashSet<ulong>();
 
-        foreach (var entry in Plugin.Config.FloatingDock.Entries)
+        foreach (var (entry, key, stableId) in FloatingDockPolicy.GetWindowRules(Plugin.Config.FloatingDock.Entries))
         {
-            if (!entry.Enabled)
-                continue;
-
-            var key = FloatingDockPolicy.NormalizeWindowPattern(entry.WindowName);
-            if (key.Length == 0)
-                continue;
-
             var exactBytes = Encoding.UTF8.GetBytes(key);
             var exactHash = ComputeFnv1a(exactBytes);
             hashes.Add(exactHash);
 
-            var stableId = FloatingDockPolicy.ExtractStableId(key);
             byte[]? stableBytes = null;
             ulong stableHash = 0;
             if (stableId.Length > 3)
@@ -1297,7 +1270,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
                 hashes.Add(stableHash);
             }
 
-            list.Add(new CompiledRule(key, exactBytes, exactHash, stableBytes, stableHash));
+            list.Add(new CompiledRule(entry, key, exactBytes, exactHash, stableBytes, stableHash));
         }
 
         compiledRules = new CompiledRuleSet(list.ToArray(), hashes);
@@ -1331,6 +1304,27 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
 
     private static bool IsStateActive(WindowRuntimeState state, int currentFrame) =>
         state.LastSeenFrame >= 0 && currentFrame - state.LastSeenFrame <= 2;
+
+    private WindowRuntimeState? GetActiveState(FloatingDockEntry entry, int currentFrame)
+    {
+        foreach (var rule in compiledRules.Rules)
+        {
+            if (rule.Entry == entry && runtimeStates.TryGetValue(rule.Key, out var state) &&
+                IsStateActive(state, currentFrame))
+                return state;
+        }
+
+        return null;
+    }
+
+    private void RestoreEntryWindows(FloatingDockEntry entry)
+    {
+        foreach (var rule in compiledRules.Rules)
+        {
+            if (rule.Entry == entry)
+                RestoreWindowByKey(rule.Key);
+        }
+    }
 
     private void RestoreAllTrackedWindows()
     {
@@ -1474,12 +1468,17 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
         bool IsLikelyFloatingButton);
 
     private sealed class CompiledRule(
+        FloatingDockEntry entry,
         string key,
         byte[] exactUtf8,
         ulong exactHash,
         byte[]? stableIdUtf8,
         ulong stableIdHash)
     {
+        public FloatingDockEntry Entry { get; } = entry;
+        public string DisplayName => string.IsNullOrWhiteSpace(Entry.DisplayName)
+            ? FloatingDockPolicy.SuggestDisplayName(Key)
+            : Entry.DisplayName;
         public string Key { get; } = key;
         public byte[] ExactUtf8 { get; } = exactUtf8;
         public ulong ExactHash { get; } = exactHash;

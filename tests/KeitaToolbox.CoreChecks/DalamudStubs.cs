@@ -16,6 +16,13 @@ namespace Dalamud.Game.Text
 
 namespace Dalamud.Plugin
 {
+    public interface IExposedPlugin
+    {
+        string InternalName { get; }
+        bool IsLoaded { get; }
+        bool IsDev { get; }
+    }
+
     public interface IDalamudPluginInterface
     {
         void SavePluginConfig(object configuration);
