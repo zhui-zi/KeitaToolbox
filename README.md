@@ -1,6 +1,6 @@
 # KeitaToolbox
 
-KeitaToolbox is a Dalamud CN plugin providing duty, recruitment, movement, combat, Occult Crescent, and quality-of-life automation.
+KeitaToolbox is a Dalamud CN plugin providing duty, recruitment, movement, combat, Occult Crescent, global frosted-glass theme blur, and quality-of-life automation.
 
 Startup, floating icon docking, and PvP switching support AEAssist V3 and AEAssist4. Startup prefers a loaded version and defaults to AEAssist4 when both are idle. Dalamud manages AEAssist4 updates.
 

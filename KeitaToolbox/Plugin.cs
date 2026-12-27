@@ -76,6 +76,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private PartyAliasFeature? partyAliasFeature;
     private AdventurerPlateFeature? adventurerPlateFeature;
     private FloatingDockFeature? floatingDockFeature;
+    private WindowBlurFeature? windowBlurFeature;
     private bool omenServicesInitialized;
     private bool runtimeInitialized;
     private readonly HttpClient unlockClient = new()
@@ -197,6 +198,9 @@ public sealed partial class Plugin : IDalamudPlugin
         floatingDockFeature = CreateFeature(
             "floating window dock",
             () => new FloatingDockFeature(OpenFloatingDockSettings));
+        windowBlurFeature = CreateFeature(
+            "global window blur",
+            () => new WindowBlurFeature(OpenWindowBlurSettings));
 
         Config.EnableDeferredSave();
         Framework.Update += OnFrameworkUpdate;
@@ -223,6 +227,7 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(fashionReportFeature, "Fashion Report assistant");
         DisposeFeature(partyAliasFeature, "party name aliases");
         DisposeFeature(adventurerPlateFeature, "adventurer plate inspector");
+        DisposeFeature(windowBlurFeature, "global window blur");
         DisposeFeature(floatingDockFeature, "floating window dock");
         DisposeFeature(aeAssistStartupFeature, "AEAssist startup automation");
         DisposeFeature(voidAetherFeature, "void aether tools");
@@ -366,6 +371,9 @@ public sealed partial class Plugin : IDalamudPlugin
             OpenFloatingDockSettings();
             return;
         }
+
+        if (windowBlurFeature?.HandleCommand(trimmed) == true)
+            return;
 
         if (voidAetherFeature?.HandleCommand(trimmed) == true)
             return;

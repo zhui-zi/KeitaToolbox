@@ -1185,6 +1185,132 @@ public sealed class PolicyTests
         Assert.AreEqual("/edgetts speak {text}", config.TreasureForecast.CustomTtsCommand);
     }
 
+    [TestMethod]
+    public void WindowBlurPolicyEvaluatesWindowsPopupsAndExclusions()
+    {
+        var settings = new WindowBlurSettings
+        {
+            Enabled = true,
+            ExcludedWindows = ["CustomOverlay*", "###MyIgnoredId"],
+        };
+
+        var normalWindow = new WindowBlurCandidate(
+            WindowName: "Keita 工具箱###KeitaToolboxMain",
+            IsActive: true,
+            IsHidden: false,
+            IsMainViewport: true,
+            IsChildWindow: false,
+            IsNoBackground: false,
+            IsPopupOrMenu: false,
+            IsTooltip: false,
+            IsDockNodeHost: false,
+            IsDockTabChild: false,
+            HasVisibleBackground: true,
+            Pos: new Vector2(120f, 80f),
+            Size: new Vector2(800f, 600f),
+            ViewportPos: Vector2.Zero,
+            ViewportSize: new Vector2(1920f, 1080f));
+
+        Assert.IsTrue(WindowBlurPolicy.EvaluateWindow(normalWindow, settings).ShouldBlur);
+
+        // Built-in glass plugins (AE4 / MissFisher) are skipped when SkipBuiltInGlassPlugins is enabled.
+        var ae4Window = normalWindow with { WindowName = "AEAssist4 Main###AEAssistMain" };
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(ae4Window, settings).ShouldBlur);
+        var missFisherWindow = normalWindow with { WindowName = "MissFisher 主界面###MissFisherMain" };
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(missFisherWindow, settings).ShouldBlur);
+
+        // User exclusions support prefix wildcard and ###StableId matching.
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { WindowName = "CustomOverlayPanel" },
+            settings).ShouldBlur);
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { WindowName = "Dynamic Title###MyIgnoredId" },
+            settings).ShouldBlur);
+
+        // Transparent overlays, fullscreen canvases, secondary viewports, and docked child tabs are skipped.
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { HasVisibleBackground = false },
+            settings).ShouldBlur);
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { Size = new Vector2(1900f, 1060f) },
+            settings).ShouldBlur);
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { IsMainViewport = false },
+            settings).ShouldBlur);
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(
+            normalWindow with { IsDockTabChild = true },
+            settings).ShouldBlur);
+
+        // Popups and tooltips obey their individual toggles.
+        var tooltip = normalWindow with { WindowName = "##Tooltip_00", IsTooltip = true, Size = new Vector2(180f, 36f) };
+        Assert.IsTrue(WindowBlurPolicy.EvaluateWindow(tooltip, settings).ShouldBlur);
+        settings.BlurTooltips = false;
+        Assert.IsFalse(WindowBlurPolicy.EvaluateWindow(tooltip, settings).ShouldBlur);
+    }
+
+    [TestMethod]
+    public void WindowBlurPolicyClampsBackdropRectAndSanitizesSettings()
+    {
+        // Window partially dragged off the left and top edges of the viewport.
+        var clamped = WindowBlurPolicy.ComputeBackdropRect(
+            windowPos: new Vector2(-40f, -20f),
+            windowSize: new Vector2(240f, 120f),
+            viewportPos: Vector2.Zero,
+            viewportSize: new Vector2(1000f, 500f));
+
+        Assert.IsTrue(clamped.IsValid);
+        Assert.AreEqual(new Vector2(0f, 0f), clamped.Min);
+        Assert.AreEqual(new Vector2(200f, 100f), clamped.Max);
+        Assert.AreEqual(0f, clamped.UvMin.X, 0.0001f);
+        Assert.AreEqual(0f, clamped.UvMin.Y, 0.0001f);
+        Assert.AreEqual(0.2f, clamped.UvMax.X, 0.0001f);
+        Assert.AreEqual(0.2f, clamped.UvMax.Y, 0.0001f);
+        Assert.IsFalse(clamped.RoundTopLeft);
+        Assert.IsFalse(clamped.RoundTopRight);
+        Assert.IsFalse(clamped.RoundBottomLeft);
+        Assert.IsTrue(clamped.RoundBottomRight);
+
+        // Fully offscreen windows (e.g., parked by FloatingDock) yield invalid rects.
+        var offscreen = WindowBlurPolicy.ComputeBackdropRect(
+            new Vector2(-32000f, -32000f),
+            new Vector2(64f, 64f),
+            Vector2.Zero,
+            new Vector2(1920f, 1080f));
+        Assert.IsFalse(offscreen.IsValid);
+
+        // Theme alpha scaling never turns transparent backgrounds opaque.
+        Assert.AreEqual(0f, WindowBlurPolicy.ComputeEffectiveThemeAlpha(0f, 0.62f), 0.0001f);
+        Assert.AreEqual(0.62f, WindowBlurPolicy.ComputeEffectiveThemeAlpha(0.93f, 0.62f), 0.0001f);
+        Assert.AreEqual(0.40f, WindowBlurPolicy.ComputeEffectiveThemeAlpha(0.40f, 0.62f), 0.0001f);
+
+        // Adaptive downsample keeps blur radius visually consistent across 1080p and 4K.
+        Assert.AreEqual((960u, 540u, 2u), WindowBlurPolicy.ComputeBlurTargetSize(1920u, 1080u, true));
+        Assert.AreEqual((960u, 540u, 4u), WindowBlurPolicy.ComputeBlurTargetSize(3840u, 2160u, true));
+        Assert.AreEqual((1920u, 1080u, 1u), WindowBlurPolicy.ComputeBlurTargetSize(1920u, 1080u, false));
+
+        var config = new Configuration
+        {
+            WindowBlur = new WindowBlurSettings
+            {
+                BlurIterations = 99,
+                BlurRadius = float.NaN,
+                Desaturation = -5f,
+                Brightness = 10f,
+                FrostedOverlayAlpha = 3f,
+                WindowBgMaxAlpha = 0.01f,
+                ExcludedWindows = ["  Foo  ", "foo", "   ", "Bar*"],
+            },
+        };
+        Assert.IsTrue(config.Migrate());
+        Assert.AreEqual(WindowBlurPolicy.MaxIterations, config.WindowBlur.BlurIterations);
+        Assert.AreEqual(1.55f, config.WindowBlur.BlurRadius, 0.0001f);
+        Assert.AreEqual(0f, config.WindowBlur.Desaturation, 0.0001f);
+        Assert.AreEqual(WindowBlurPolicy.MaxBrightness, config.WindowBlur.Brightness, 0.0001f);
+        Assert.AreEqual(WindowBlurPolicy.MaxOverlayAlpha, config.WindowBlur.FrostedOverlayAlpha, 0.0001f);
+        Assert.AreEqual(WindowBlurPolicy.MinThemeAlpha, config.WindowBlur.WindowBgMaxAlpha, 0.0001f);
+        CollectionAssert.AreEqual(new[] { "Foo", "Bar*" }, config.WindowBlur.ExcludedWindows);
+    }
+
     private sealed class StubPluginInterface : IDalamudPluginInterface
     {
         public int SaveAttempts { get; private set; }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Threading;
 using Dalamud.Configuration;
 using Dalamud.Game.Text;
@@ -38,6 +39,7 @@ public sealed class Configuration : IPluginConfiguration
     public PartyAliasSettings PartyAlias { get; set; } = new();
     public AdventurerPlateSettings AdventurerPlate { get; set; } = new();
     public FloatingDockSettings FloatingDock { get; set; } = new();
+    public WindowBlurSettings WindowBlur { get; set; } = new();
     public TreasureForecastSettings TreasureForecast { get; set; } = new();
 
     private const long SaveDebounceMs = 250;
@@ -253,6 +255,8 @@ public sealed class Configuration : IPluginConfiguration
         PartyAlias = Ensure(PartyAlias, ref changed);
         AdventurerPlate = Ensure(AdventurerPlate, ref changed);
         FloatingDock = Ensure(FloatingDock, ref changed);
+        WindowBlur = Ensure(WindowBlur, ref changed);
+        changed |= WindowBlurPolicy.Sanitize(WindowBlur);
         TreasureForecast = Ensure(TreasureForecast, ref changed);
         TreasureForecast.PartyChatPrefix = EnsureString(TreasureForecast.PartyChatPrefix, ref changed);
         TreasureForecast.CustomTtsCommand = EnsureString(TreasureForecast.CustomTtsCommand, ref changed);
@@ -569,6 +573,31 @@ public sealed class FloatingDockEntry
     public string WindowName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
+}
+
+[Serializable]
+public sealed class WindowBlurSettings
+{
+    public bool Enabled { get; set; }
+    public int BlurIterations { get; set; } = 3;
+    public float BlurRadius { get; set; } = 1.55f;
+    public bool HalfResolution { get; set; } = true;
+    public float Desaturation { get; set; } = 0.20f;
+    public float Brightness { get; set; } = 0.90f;
+    public float FrostedOverlayAlpha { get; set; } = 0.08f;
+    public Vector3 FrostedOverlayColor { get; set; } = new(0.06f, 0.07f, 0.10f);
+    public bool ShowGlassBorder { get; set; } = true;
+    public float BorderHighlightAlpha { get; set; } = 0.13f;
+    public bool OverrideThemeOpacity { get; set; } = true;
+    public float WindowBgMaxAlpha { get; set; } = 0.62f;
+    public float PopupBgMaxAlpha { get; set; } = 0.72f;
+    public float TitleBgMaxAlpha { get; set; } = 0.74f;
+    public bool SuppressDalamudNativeBlur { get; set; } = true;
+    public bool BlurNormalWindows { get; set; } = true;
+    public bool BlurPopupsAndMenus { get; set; } = true;
+    public bool BlurTooltips { get; set; } = true;
+    public bool SkipBuiltInGlassPlugins { get; set; } = true;
+    public List<string> ExcludedWindows { get; set; } = [];
 }
 
 [Serializable]

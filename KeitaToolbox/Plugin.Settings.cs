@@ -140,7 +140,7 @@ public sealed partial class Plugin
             Math.Clamp(windowBg.X * 0.84f, 0f, 1f),
             Math.Clamp(windowBg.Y * 0.84f, 0f, 1f),
             Math.Clamp(windowBg.Z * 0.84f, 0f, 1f),
-            Math.Clamp(windowBg.W + 0.08f, 0.92f, 1f));
+            Math.Clamp(windowBg.W + 0.06f, 0.25f, 1f));
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, sidebarBg);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, 12f * scale));

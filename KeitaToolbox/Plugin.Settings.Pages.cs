@@ -34,7 +34,7 @@ public sealed partial class Plugin
             "插件验证到期监控、AEAssist 启动自动化、BMR 参数联动与场景插件切换。"),
         SettingsPage.SystemAndAbout => (
             "系统与关于",
-            "悬浮按钮入口、悬浮窗收纳、输入法修复、系统心跳、调试日志与项目许可信息。"),
+            "全局主题模糊、悬浮按钮入口、悬浮窗收纳、输入法修复、系统心跳、调试日志与项目许可信息。"),
         _ => throw new ArgumentOutOfRangeException(nameof(page), page, null),
     };
 
@@ -361,11 +361,19 @@ public sealed partial class Plugin
     }
 
     private bool pendingSystemInterfaceTab;
+    private bool pendingSystemBlurTab;
 
     private void OpenFloatingDockSettings()
     {
         selectedSettingsPage = SettingsPage.SystemAndAbout;
         pendingSystemInterfaceTab = true;
+        windowOpen = true;
+    }
+
+    private void OpenWindowBlurSettings()
+    {
+        selectedSettingsPage = SettingsPage.SystemAndAbout;
+        pendingSystemBlurTab = true;
         windowOpen = true;
     }
 
@@ -400,6 +408,19 @@ public sealed partial class Plugin
                         advancedToolsFeature.DrawSystemAndDiagnosticsSettings();
                 }
             }, interfaceTabFlags);
+
+            var blurTabFlags = pendingSystemBlurTab
+                ? ImGuiTabItemFlags.SetSelected
+                : ImGuiTabItemFlags.None;
+            pendingSystemBlurTab = false;
+            DrawTabItem("主题模糊", () =>
+            {
+                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                if (windowBlurFeature == null)
+                    DrawUnavailable("全局主题模糊");
+                else
+                    windowBlurFeature.DrawSettings();
+            }, blurTabFlags);
 
             DrawTabItem("关于", () =>
             {
