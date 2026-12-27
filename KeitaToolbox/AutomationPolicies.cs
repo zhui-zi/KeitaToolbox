@@ -283,6 +283,15 @@ internal static class OccultAutoDiscardPolicy
 
 internal static class OccultAutoBocchiPolicy
 {
+    internal static bool IsBaseAetheryteRoute(Vector3 crystal, IReadOnlyList<Vector3>? waypoints)
+    {
+        if (waypoints is not { Count: > 0 }) return false;
+
+        // The crystal coordinates use rounded XZ and the landing point's elevation.
+        var offset = waypoints[^1] - crystal;
+        return MathF.Abs(offset.Y) <= 2f && offset.X * offset.X + offset.Z * offset.Z <= 0.25f * 0.25f;
+    }
+
     internal static bool ShouldSchedule(bool featureEnabled, uint territoryID) =>
         featureEnabled && territoryID is 1252 or 1346;
 

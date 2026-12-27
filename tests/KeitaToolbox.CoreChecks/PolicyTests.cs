@@ -395,6 +395,30 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
+    public void BocchiBaseRouteMatchesBothCrystalCentersAtTheirObjectHeights()
+    {
+        var north = new Vector3(880f, 258.5f, 880.1f);
+        var south = new Vector3(830.7f, 73f, -696f);
+
+        Assert.IsTrue(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(
+            north, [new(885.2489f, 258.5f, 885.3303f), new(880.0015f, 259.7396f, 880.0587f)]));
+        Assert.IsTrue(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(south, [new(830.75f, 72.98f, -695.98f)]));
+    }
+
+    [TestMethod]
+    public void BocchiBaseRouteIgnoresMissingPathsAndOtherDestinations()
+    {
+        var crystal = new Vector3(880f, 258.5f, 880.1f);
+        var landing = new Vector3(881.1f, 258.5f, 882.2f);
+
+        Assert.IsFalse(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(crystal, null));
+        Assert.IsFalse(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(crystal, []));
+        Assert.IsFalse(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(crystal, [crystal, landing]));
+        Assert.IsFalse(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(crystal, [crystal + Vector3.UnitY * 5f]));
+        Assert.IsFalse(OccultAutoBocchiPolicy.IsBaseAetheryteRoute(crystal, [new(151.855f, 70f, 716.015f)]));
+    }
+
+    [TestMethod]
     public void CurrencyExchangeCatalogMapsCrescentRewardsAndCurrencies()
     {
         var northFixative = CurrencyExchangeCatalog.Get(1346, CurrencyExchangeReward.UltimateFixative);

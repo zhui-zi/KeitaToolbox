@@ -1465,7 +1465,14 @@ internal sealed partial class OccultPotFeature : IDisposable
 
         UpdateNorthHornAggroAvoidance();
 
-        if (!config.EnableAutoDig || !autoDigActive || autoDigTarget is not { } fate) return;
+        if (!config.EnableAutoDig) return;
+        if (!autoDigActive)
+        {
+            StopBocchiAtBaseAetheryte();
+            return;
+        }
+
+        if (autoDigTarget is not { } fate) return;
 
         if (autoDigStatus == "打 FATE" && !IsFateActive(fate.FateID))
             BeginBocchiReturnSuppression();
@@ -4786,12 +4793,7 @@ internal sealed partial class OccultPotFeature : IDisposable
                                     "WaitingToStartCriticalEncounter" or "InFate" or "InCriticalEncounter")
                     return true;
 
-                var automatorModule = ResolveModule(bocchi, "BOCCHI.Modules.Automator.AutomatorModule");
-                var automator = automatorModule == null
-                                    ? null
-                                    : GetMember(automatorModule, "automator") ?? GetMember(automatorModule, "Automator");
-                var activity = automator == null ? null : GetMember(automator, "Activity");
-                var activityType = activity?.GetType().FullName;
+                var activityType = GetActivity(bocchi)?.GetType().FullName;
 
                 return activityType is "BOCCHI.Modules.Automator.FateActivity" or
                                        "BOCCHI.Modules.Automator.CriticalEncounter";
