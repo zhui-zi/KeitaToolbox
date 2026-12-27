@@ -14,6 +14,9 @@ public sealed partial class Plugin
         SettingsPage.CharacterAndServices => (
             "角色与虚空服务",
             "地图套装、肖像同步、铭牌查看，以及虚空修理、传唤铃、储物商店、水晶与风脉。"),
+        SettingsPage.ItemCollection => (
+            "物品收录",
+            "查看收录进度与获取途径。右键固定详情，Ctrl + 右键试穿装备。"),
         SettingsPage.OccultCrescent => (
             "新月岛",
             "魔法罐追踪提醒、地图标记、入岛与挖罐自动化、战斗辅助及货币兑换。"),
@@ -54,6 +57,12 @@ public sealed partial class Plugin
                     break;
                 case SettingsPage.CharacterAndServices:
                     DrawCharacterAndServicesPage(scale);
+                    break;
+                case SettingsPage.ItemCollection:
+                    if (itemCollectionFeature == null)
+                        DrawUnavailable("物品收录");
+                    else
+                        itemCollectionFeature.Draw(scale);
                     break;
                 case SettingsPage.OccultCrescent:
                     if (occultPotFeature == null)

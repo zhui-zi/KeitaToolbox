@@ -15,6 +15,9 @@
     <Compile Include="..\..\KeitaToolbox\DeferredScheduler.cs" Link="DeferredScheduler.cs" />
     <Compile Include="..\..\KeitaToolbox\AsyncOperationGate.cs" Link="AsyncOperationGate.cs" />
     <Compile Include="..\..\KeitaToolbox\Configuration.cs" Link="Configuration.cs" />
+    <Compile Include="..\..\KeitaToolbox\ItemCollection\CollectionPolicy.cs" Link="CollectionPolicy.cs" />
+    <Compile Include="..\..\KeitaToolbox\ItemCollection\CollectionData.cs" Link="CollectionData.cs" />
+    <EmbeddedResource Include="..\..\KeitaToolbox\ItemCollection\Data\*.csv" LogicalName="KeitaToolbox.ItemCollection.%(Filename)%(Extension)" />
     <Compile Include="..\..\KeitaToolbox\OutOnALimbSearchPolicy.cs" Link="OutOnALimbSearchPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\AutoTreasureOpenPolicy.cs" Link="AutoTreasureOpenPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\TreasureForecastPolicy.cs" Link="TreasureForecastPolicy.cs" />

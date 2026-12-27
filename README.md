@@ -6,6 +6,8 @@ Startup, floating icon docking, and PvP switching support AEAssist V3 and AEAssi
 
 Magic Pot automation integrates with DailyRoutines, BOCCHI, AEAssist, vnavmesh, Lifestream, and EdgeTTS.
 
+Item Collection tracks equipment, weapon stages, materials, unlocks, and logs. It uses local game sheets and bundled ID tables from [OmniToolbox.Common](https://github.com/YouShux/OmniToolbox.Common), [HuijiWiki](https://ff14.huijiwiki.com/), and [FF14 Fish](https://fish.ffmomola.com/).
+
 ## Development
 
 Run `pwsh -NoProfile -File .\scripts\verify.ps1` for the Release build, core tests, stats Worker checks, architecture limits, and diff validation. The plugin build requires a local Dalamud CN development runtime.

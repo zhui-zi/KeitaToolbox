@@ -41,6 +41,7 @@ public sealed class Configuration : IPluginConfiguration
     public FloatingDockSettings FloatingDock { get; set; } = new();
     public WindowBlurSettings WindowBlur { get; set; } = new();
     public TreasureForecastSettings TreasureForecast { get; set; } = new();
+    public ItemCollectionSettings ItemCollection { get; set; } = new();
 
     private const long SaveDebounceMs = 250;
     private const long SaveRetryBaseMs = 500;
@@ -258,6 +259,9 @@ public sealed class Configuration : IPluginConfiguration
         WindowBlur = Ensure(WindowBlur, ref changed);
         changed |= WindowBlurPolicy.Sanitize(WindowBlur);
         TreasureForecast = Ensure(TreasureForecast, ref changed);
+        ItemCollection = Ensure(ItemCollection, ref changed);
+        ItemCollection.Favorites = Ensure(ItemCollection.Favorites, ref changed);
+        ItemCollection.Characters = Ensure(ItemCollection.Characters, ref changed);
         TreasureForecast.PartyChatPrefix = EnsureString(TreasureForecast.PartyChatPrefix, ref changed);
         TreasureForecast.CustomTtsCommand = EnsureString(TreasureForecast.CustomTtsCommand, ref changed);
         if (string.IsNullOrWhiteSpace(TreasureForecast.CustomTtsCommand))

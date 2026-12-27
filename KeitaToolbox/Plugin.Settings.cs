@@ -14,6 +14,7 @@ public sealed partial class Plugin
     {
         DutyAndParty,
         CharacterAndServices,
+        ItemCollection,
         OccultCrescent,
         Pvp,
         GoldSaucer,
@@ -160,6 +161,7 @@ public sealed partial class Plugin
                 DrawNavigationGroup("日常与社交", first: true, scale);
                 DrawNavigationItem(SettingsPage.DutyAndParty, "副本与组队", scale);
                 DrawNavigationItem(SettingsPage.CharacterAndServices, "角色与虚空服务", scale);
+                DrawNavigationItem(SettingsPage.ItemCollection, "物品收录", scale);
 
                 DrawNavigationGroup("玩法专题", first: false, scale);
                 DrawNavigationItem(SettingsPage.OccultCrescent, "新月岛", scale);

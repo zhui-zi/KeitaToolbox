@@ -72,6 +72,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private AeAssistStartupFeature? aeAssistStartupFeature;
     private VerificationMonitorFeature? verificationMonitorFeature;
     private FashionReportFeature? fashionReportFeature;
+    private ItemCollectionFeature? itemCollectionFeature;
     private OutOnALimbFeature? outOnALimbFeature;
     private PartyAliasFeature? partyAliasFeature;
     private AdventurerPlateFeature? adventurerPlateFeature;
@@ -189,6 +190,9 @@ public sealed partial class Plugin : IDalamudPlugin
         fashionReportFeature = CreateFeature(
             "Fashion Report assistant",
             () => new FashionReportFeature());
+        itemCollectionFeature = CreateFeature(
+            "item collection",
+            () => new ItemCollectionFeature());
         partyAliasFeature = CreateFeature(
             "party name aliases",
             () => new PartyAliasFeature());
@@ -225,6 +229,7 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(verificationMonitorFeature, "plugin verification monitor");
         DisposeFeature(outOnALimbFeature, "Out on a Limb automation");
         DisposeFeature(fashionReportFeature, "Fashion Report assistant");
+        DisposeFeature(itemCollectionFeature, "item collection");
         DisposeFeature(partyAliasFeature, "party name aliases");
         DisposeFeature(adventurerPlateFeature, "adventurer plate inspector");
         DisposeFeature(windowBlurFeature, "global window blur");
