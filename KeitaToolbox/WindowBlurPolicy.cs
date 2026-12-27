@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace KeitaToolbox;
 
@@ -18,6 +19,36 @@ internal enum WindowBlurCategory
     PopupOrMenu,
     Tooltip,
 }
+
+internal enum ExclusionMatchKind
+{
+    None,
+    ExactOrStableId,
+    Wildcard,
+}
+
+internal readonly record struct ExclusionMatch(
+    ExclusionMatchKind Kind,
+    string MatchedPattern);
+
+// Binary-compatible with Dalamud.Bindings.ImGui.ImDrawVert (20 bytes) so geometry logic can be unit-tested offline.
+[StructLayout(LayoutKind.Sequential)]
+internal struct BlurGeometryVertex
+{
+    public Vector2 Pos;
+    public Vector2 Uv;
+    public uint Col;
+}
+
+internal readonly record struct IndexSpan(int Start, int Count)
+{
+    public bool IsEmpty => Count <= 0;
+}
+
+internal readonly record struct WindowBackgroundAnalysis(
+    bool HasVisibleBackground,
+    IndexSpan BodyIndices,
+    IndexSpan TitleBarIndices);
 
 internal readonly record struct WindowBlurCandidate(
     string WindowName,
@@ -72,6 +103,12 @@ internal static class WindowBlurPolicy
     internal const float FullscreenCoverageThreshold = 0.96f;
     internal const float TransparentThemeAlphaEpsilon = 0.02f;
 
+    private const float WhiteUvEpsilon = 1e-4f;
+    private const float RectBoundsTolerance = 2.5f;
+    private const float RectExtentTolerance = 6.0f;
+    private const float MinFilledAreaRatio = 0.65f;
+    private const uint MinOpaqueAlphaByte = 8u;
+
     private static readonly string[] AlwaysIgnoredExactNames =
     [
         "Debug##Default",
@@ -113,6 +150,12 @@ internal static class WindowBlurPolicy
 
     internal static string NormalizePattern(string? pattern) =>
         pattern?.Trim() ?? string.Empty;
+
+    internal static bool IsWildcardPattern(string? pattern)
+    {
+        var normalized = NormalizePattern(pattern);
+        return normalized.Length > 1 && normalized.EndsWith('*');
+    }
 
     internal static string ExtractStableId(string? windowName)
     {
@@ -156,13 +199,46 @@ internal static class WindowBlurPolicy
             }
         }
 
-        if (normalizedPattern.EndsWith('*') && normalizedPattern.Length > 1)
+        if (IsWildcardPattern(normalizedPattern))
         {
             var prefix = normalizedPattern[..^1];
             return windowName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         }
 
         return false;
+    }
+
+    internal static ExclusionMatch FindExclusionMatch(string? windowName, IReadOnlyList<string>? excludedPatterns)
+    {
+        if (string.IsNullOrWhiteSpace(windowName) || excludedPatterns == null || excludedPatterns.Count == 0)
+            return new ExclusionMatch(ExclusionMatchKind.None, string.Empty);
+
+        string? wildcardMatch = null;
+        for (var i = 0; i < excludedPatterns.Count; i++)
+        {
+            var pattern = NormalizePattern(excludedPatterns[i]);
+            if (pattern.Length == 0 || !MatchesPattern(pattern, windowName))
+                continue;
+
+            if (!IsWildcardPattern(pattern))
+                return new ExclusionMatch(ExclusionMatchKind.ExactOrStableId, pattern);
+
+            wildcardMatch ??= pattern;
+        }
+
+        return wildcardMatch != null
+            ? new ExclusionMatch(ExclusionMatchKind.Wildcard, wildcardMatch)
+            : new ExclusionMatch(ExclusionMatchKind.None, string.Empty);
+    }
+
+    // Removes only non-wildcard single-window patterns so shared wildcard rules (e.g. "Foo*") are never accidentally deleted.
+    internal static int RemoveSingleWindowExclusions(string? windowName, List<string> excludedPatterns)
+    {
+        if (string.IsNullOrWhiteSpace(windowName) || excludedPatterns.Count == 0)
+            return 0;
+
+        return excludedPatterns.RemoveAll(pattern =>
+            !IsWildcardPattern(pattern) && MatchesPattern(pattern, windowName));
     }
 
     internal static bool IsAlwaysIgnoredWindow(string? windowName)
@@ -211,19 +287,11 @@ internal static class WindowBlurPolicy
         return false;
     }
 
-    internal static bool IsUserExcluded(string? windowName, IReadOnlyList<string>? excludedPatterns)
-    {
-        if (string.IsNullOrWhiteSpace(windowName) || excludedPatterns == null || excludedPatterns.Count == 0)
-            return false;
+    internal static bool IsUserExcluded(string? windowName, IReadOnlyList<string>? excludedPatterns) =>
+        FindExclusionMatch(windowName, excludedPatterns).Kind != ExclusionMatchKind.None;
 
-        for (var i = 0; i < excludedPatterns.Count; i++)
-        {
-            if (MatchesPattern(excludedPatterns[i], windowName))
-                return true;
-        }
-
-        return false;
-    }
+    internal static bool IsInlineChildWindow(bool hasChildWindowFlag, bool isPopupOrMenu, bool isTooltip) =>
+        hasChildWindowFlag && !isPopupOrMenu && !isTooltip;
 
     internal static WindowBlurDecision EvaluateWindow(
         in WindowBlurCandidate candidate,
@@ -284,6 +352,258 @@ internal static class WindowBlurPolicy
 
         return new WindowBlurDecision(true, category, string.Empty);
     }
+
+    // Analyzes the opening geometry of a window's first font-atlas draw command to distinguish real filled
+    // window backgrounds from SetNextWindowBgAlpha(0) windows that only draw a title bar or thin border.
+    internal static WindowBackgroundAnalysis AnalyzeWindowBackground(
+        ReadOnlySpan<BlurGeometryVertex> vertices,
+        ReadOnlySpan<ushort> indices,
+        Vector2 whiteUv,
+        Vector2 winPos,
+        Vector2 winSize,
+        float titleBarHeight,
+        bool hasTitleBar,
+        bool isCollapsed)
+    {
+        if (vertices.Length < 4 || indices.Length < 6 || winSize.X < 2f || winSize.Y < 2f)
+            return default;
+
+        var winMax = winPos + winSize;
+        var effectiveTitleHeight = hasTitleBar ? Math.Clamp(titleBarHeight, 0f, winSize.Y) : 0f;
+
+        if (isCollapsed)
+        {
+            if (TryReadFilledRect(vertices, indices, 0, whiteUv, winPos, winMax, out var collapsedSpan, out _))
+                return new WindowBackgroundAnalysis(true, default, collapsedSpan);
+
+            return default;
+        }
+
+        if (effectiveTitleHeight <= 1f || winSize.Y - effectiveTitleHeight < 4f)
+        {
+            if (TryReadFilledRect(vertices, indices, 0, whiteUv, winPos, winMax, out var fullSpan, out _))
+            {
+                return effectiveTitleHeight > 1f
+                    ? new WindowBackgroundAnalysis(true, default, fullSpan)
+                    : new WindowBackgroundAnalysis(true, fullSpan, default);
+            }
+
+            return default;
+        }
+
+        var bodyMin = new Vector2(winPos.X, winPos.Y + effectiveTitleHeight);
+        var titleMax = new Vector2(winMax.X, winPos.Y + effectiveTitleHeight);
+
+        // Standard ImGui::Begin order: body background (either below title bar or full window rect), followed by title bar.
+        if (TryReadFilledRect(vertices, indices, 0, whiteUv, bodyMin, winMax, out var bodySpan, out var afterBody) ||
+            TryReadFilledRect(vertices, indices, 0, whiteUv, winPos, winMax, out bodySpan, out afterBody))
+        {
+            TryReadFilledRect(vertices, indices, afterBody, whiteUv, winPos, titleMax, out var titleSpan, out _);
+            return new WindowBackgroundAnalysis(true, bodySpan, titleSpan);
+        }
+
+        // Alternative order: title bar first, followed by body background.
+        // If SetNextWindowBgAlpha(0) is active, the title bar may match here but no body background follows -> rejected.
+        if (TryReadFilledRect(vertices, indices, 0, whiteUv, winPos, titleMax, out var leadingTitleSpan, out var afterTitle))
+        {
+            if (TryReadFilledRect(vertices, indices, afterTitle, whiteUv, bodyMin, winMax, out var trailingBodySpan, out _))
+                return new WindowBackgroundAnalysis(true, trailingBodySpan, leadingTitleSpan);
+        }
+
+        return default;
+    }
+
+    internal static void SoftenBackgroundVertices(
+        Span<BlurGeometryVertex> vertices,
+        ReadOnlySpan<ushort> indices,
+        in WindowBackgroundAnalysis analysis,
+        float bodyMaxAlpha,
+        float titleMaxAlpha)
+    {
+        if (!analysis.HasVisibleBackground)
+            return;
+
+        if (!analysis.BodyIndices.IsEmpty)
+            SoftenVertexSpanAlpha(vertices, indices, analysis.BodyIndices, bodyMaxAlpha);
+
+        if (!analysis.TitleBarIndices.IsEmpty)
+            SoftenVertexSpanAlpha(vertices, indices, analysis.TitleBarIndices, titleMaxAlpha);
+    }
+
+    private static void SoftenVertexSpanAlpha(
+        Span<BlurGeometryVertex> vertices,
+        ReadOnlySpan<ushort> indices,
+        IndexSpan span,
+        float targetMaxAlpha)
+    {
+        var end = Math.Min(indices.Length, span.Start + span.Count);
+        for (var i = span.Start; i < end; i++)
+        {
+            var vtxIdx = indices[i];
+            if (vtxIdx >= vertices.Length)
+                continue;
+
+            var col = vertices[vtxIdx].Col;
+            var alphaByte = col >> 24;
+            if (alphaByte == 0u)
+                continue;
+
+            var originalAlpha = alphaByte / 255f;
+            var softenedAlpha = ComputeEffectiveThemeAlpha(originalAlpha, targetMaxAlpha);
+            var newAlphaByte = (uint)Math.Clamp((int)MathF.Round(softenedAlpha * 255f), 0, 255);
+            if (newAlphaByte < alphaByte)
+                vertices[vtxIdx].Col = (col & 0x00FFFFFFu) | (newAlphaByte << 24);
+        }
+    }
+
+    private static bool TryReadFilledRect(
+        ReadOnlySpan<BlurGeometryVertex> vertices,
+        ReadOnlySpan<ushort> indices,
+        int startIndex,
+        Vector2 whiteUv,
+        Vector2 expectedMin,
+        Vector2 expectedMax,
+        out IndexSpan matchedSpan,
+        out int nextIndex)
+    {
+        matchedSpan = default;
+        nextIndex = startIndex;
+
+        var expectedW = expectedMax.X - expectedMin.X;
+        var expectedH = expectedMax.Y - expectedMin.Y;
+        if (expectedW < 2f || expectedH < 2f || startIndex < 0 || startIndex + 6 > indices.Length)
+            return false;
+
+        var boundMinX = expectedMin.X - RectBoundsTolerance;
+        var boundMinY = expectedMin.Y - RectBoundsTolerance;
+        var boundMaxX = expectedMax.X + RectBoundsTolerance;
+        var boundMaxY = expectedMax.Y + RectBoundsTolerance;
+
+        var hasRgbSignature = false;
+        var rgbSignature = 0u;
+        var minX = float.MaxValue;
+        var maxX = float.MinValue;
+        var minY = float.MaxValue;
+        var maxY = float.MinValue;
+        var solidArea = 0f;
+        var cursor = startIndex;
+
+        while (cursor + 2 < indices.Length)
+        {
+            var i0 = indices[cursor];
+            var i1 = indices[cursor + 1];
+            var i2 = indices[cursor + 2];
+            if (i0 >= vertices.Length || i1 >= vertices.Length || i2 >= vertices.Length)
+                break;
+
+            var v0 = vertices[i0];
+            var v1 = vertices[i1];
+            var v2 = vertices[i2];
+
+            if (!IsWhitePixelUv(v0.Uv, whiteUv) ||
+                !IsWhitePixelUv(v1.Uv, whiteUv) ||
+                !IsWhitePixelUv(v2.Uv, whiteUv))
+            {
+                break;
+            }
+
+            if (!IsInsideBounds(v0.Pos, boundMinX, boundMinY, boundMaxX, boundMaxY) ||
+                !IsInsideBounds(v1.Pos, boundMinX, boundMinY, boundMaxX, boundMaxY) ||
+                !IsInsideBounds(v2.Pos, boundMinX, boundMinY, boundMaxX, boundMaxY))
+            {
+                break;
+            }
+
+            var a0 = v0.Col >> 24;
+            var a1 = v1.Col >> 24;
+            var a2 = v2.Col >> 24;
+            var rgb0 = v0.Col & 0x00FFFFFFu;
+            var rgb1 = v1.Col & 0x00FFFFFFu;
+            var rgb2 = v2.Col & 0x00FFFFFFu;
+
+            if (!hasRgbSignature)
+            {
+                if (a0 >= MinOpaqueAlphaByte)
+                {
+                    rgbSignature = rgb0;
+                    hasRgbSignature = true;
+                }
+                else if (a1 >= MinOpaqueAlphaByte)
+                {
+                    rgbSignature = rgb1;
+                    hasRgbSignature = true;
+                }
+                else if (a2 >= MinOpaqueAlphaByte)
+                {
+                    rgbSignature = rgb2;
+                    hasRgbSignature = true;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (rgb0 != rgbSignature || rgb1 != rgbSignature || rgb2 != rgbSignature)
+                break;
+
+            if (a0 >= MinOpaqueAlphaByte)
+            {
+                if (v0.Pos.X < minX) minX = v0.Pos.X;
+                if (v0.Pos.X > maxX) maxX = v0.Pos.X;
+                if (v0.Pos.Y < minY) minY = v0.Pos.Y;
+                if (v0.Pos.Y > maxY) maxY = v0.Pos.Y;
+            }
+            if (a1 >= MinOpaqueAlphaByte)
+            {
+                if (v1.Pos.X < minX) minX = v1.Pos.X;
+                if (v1.Pos.X > maxX) maxX = v1.Pos.X;
+                if (v1.Pos.Y < minY) minY = v1.Pos.Y;
+                if (v1.Pos.Y > maxY) maxY = v1.Pos.Y;
+            }
+            if (a2 >= MinOpaqueAlphaByte)
+            {
+                if (v2.Pos.X < minX) minX = v2.Pos.X;
+                if (v2.Pos.X > maxX) maxX = v2.Pos.X;
+                if (v2.Pos.Y < minY) minY = v2.Pos.Y;
+                if (v2.Pos.Y > maxY) maxY = v2.Pos.Y;
+            }
+
+            if (a0 >= MinOpaqueAlphaByte && a1 >= MinOpaqueAlphaByte && a2 >= MinOpaqueAlphaByte)
+            {
+                var e1 = v1.Pos - v0.Pos;
+                var e2 = v2.Pos - v0.Pos;
+                solidArea += 0.5f * MathF.Abs(e1.X * e2.Y - e1.Y * e2.X);
+            }
+
+            cursor += 3;
+        }
+
+        var count = cursor - startIndex;
+        if (!hasRgbSignature || count < 6 || minX > maxX || minY > maxY)
+            return false;
+
+        var coveredW = maxX - minX;
+        var coveredH = maxY - minY;
+        var expectedArea = expectedW * expectedH;
+        if (coveredW < expectedW - RectExtentTolerance ||
+            coveredH < expectedH - RectExtentTolerance ||
+            solidArea < expectedArea * MinFilledAreaRatio)
+        {
+            return false;
+        }
+
+        matchedSpan = new IndexSpan(startIndex, count);
+        nextIndex = cursor;
+        return true;
+    }
+
+    private static bool IsWhitePixelUv(Vector2 uv, Vector2 whiteUv) =>
+        MathF.Abs(uv.X - whiteUv.X) <= WhiteUvEpsilon &&
+        MathF.Abs(uv.Y - whiteUv.Y) <= WhiteUvEpsilon;
+
+    private static bool IsInsideBounds(Vector2 pos, float minX, float minY, float maxX, float maxY) =>
+        pos.X >= minX && pos.X <= maxX && pos.Y >= minY && pos.Y <= maxY;
 
     internal static ClampedBackdropRect ComputeBackdropRect(
         Vector2 windowPos,

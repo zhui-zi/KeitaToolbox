@@ -136,11 +136,14 @@ public sealed partial class Plugin
     {
         var sidebarWidth = MathF.Round(188f * scale);
         var windowBg = ImGui.GetStyle().Colors[(int)ImGuiCol.WindowBg];
+        var baseAlpha = WindowBlurFeature.ShouldSoftenWindow("###KeitaToolboxMain")
+            ? WindowBlurPolicy.ComputeEffectiveThemeAlpha(windowBg.W, Config.WindowBlur.WindowBgMaxAlpha)
+            : windowBg.W;
         var sidebarBg = new Vector4(
             Math.Clamp(windowBg.X * 0.84f, 0f, 1f),
             Math.Clamp(windowBg.Y * 0.84f, 0f, 1f),
             Math.Clamp(windowBg.Z * 0.84f, 0f, 1f),
-            Math.Clamp(windowBg.W + 0.06f, 0.25f, 1f));
+            Math.Clamp(baseAlpha + 0.06f, 0.25f, 1f));
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, sidebarBg);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f * scale, 12f * scale));

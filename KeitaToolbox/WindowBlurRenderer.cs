@@ -174,6 +174,13 @@ internal sealed unsafe class WindowBlurRenderer : IDisposable
         retiredComObjects.Clear();
     }
 
+    // Frees all GPU capture/ping/pong textures immediately when called between frames on the render thread.
+    public void ReleaseAllTexturesNow()
+    {
+        RetireTextures();
+        ReleaseRetiredResources();
+    }
+
     public void CaptureAndBlurFromActiveContext(in WindowBlurGpuParams gpuParams)
     {
         if (disposed || permanentlyFaulted)

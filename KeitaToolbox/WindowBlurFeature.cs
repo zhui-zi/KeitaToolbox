@@ -10,52 +10,26 @@ namespace KeitaToolbox;
 
 internal sealed unsafe class WindowBlurFeature : IDisposable
 {
-    private readonly record struct SavedStyleColor(ImGuiCol Slot, Vector4 OriginalColor);
-
     private readonly record struct InspectedWindowEntry(
         string WindowName,
         string DisplayLabel,
         WindowBlurCategory Category,
         bool Blurred,
         string StatusText,
-        bool IsUserExcluded);
+        ExclusionMatch ExclusionMatch);
 
-    private static readonly ImGuiContextHookCallback NewFramePostCallback = OnNewFramePostStatic;
     private static readonly ImGuiContextHookCallback RenderPreCallback = OnRenderPreStatic;
-    private static readonly ImGuiContextHookCallback RenderPostCallback = OnRenderPostStatic;
     private static readonly ImDrawCallback RenderCaptureCallback = OnRenderCaptureStatic;
-
-    private static readonly ImGuiCol[] ManagedWindowThemeColors =
-    [
-        ImGuiCol.WindowBg,
-    ];
-
-    private static readonly ImGuiCol[] ManagedPopupThemeColors =
-    [
-        ImGuiCol.PopupBg,
-    ];
-
-    private static readonly ImGuiCol[] ManagedTitleThemeColors =
-    [
-        ImGuiCol.TitleBg,
-        ImGuiCol.TitleBgActive,
-        ImGuiCol.TitleBgCollapsed,
-    ];
 
     private static WindowBlurFeature? activeInstance;
 
     private readonly Action openSettingsAction;
     private readonly WindowBlurRenderer renderer = new();
-    private readonly SavedStyleColor[] savedThemeColors = new SavedStyleColor[8];
     private readonly List<InspectedWindowEntry> inspectedWindows = [];
     private readonly Dictionary<uint, string> windowNameCache = [];
 
-    private uint newFramePostHookId;
     private uint renderPreHookId;
-    private uint renderPostHookId;
-    private bool hooksInstalled;
-    private int savedThemeColorCount;
-    private bool themeOverrideActive;
+    private bool hookInstalled;
     private Vector2 lastViewportSize;
     private bool lastHalfResolution;
     private bool hasPreviousViewportState;
@@ -71,10 +45,24 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
     {
         this.openSettingsAction = openSettingsAction;
         Volatile.Write(ref activeInstance, this);
-        InstallContextHooks();
+        // Never touch native ImGui context hooks in the plugin constructor (which may run on a worker thread).
+        Plugin.PluginInterface.UiBuilder.Draw += SyncLifecycleOnUiThread;
     }
 
-    public bool IsHooksActive => hooksInstalled;
+    public bool IsHooksActive => hookInstalled;
+
+    internal static bool ShouldSoftenWindow(string windowName)
+    {
+        var settings = Plugin.Config.WindowBlur;
+        if (!settings.Enabled ||
+            !settings.OverrideThemeOpacity ||
+            !settings.BlurNormalWindows)
+        {
+            return false;
+        }
+
+        return !WindowBlurPolicy.IsUserExcluded(windowName, settings.ExcludedWindows);
+    }
 
     public void Dispose()
     {
@@ -82,9 +70,10 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             return;
 
         disposed = true;
+        captureScheduledThisFrame = false;
         Interlocked.CompareExchange(ref activeInstance, null, this);
-        RestoreThemeOverride();
-        RemoveContextHooks();
+        Plugin.PluginInterface.UiBuilder.Draw -= SyncLifecycleOnUiThread;
+        RemoveRenderPreHook();
         renderer.Dispose();
     }
 
@@ -121,7 +110,6 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             sub.Equals("disable", StringComparison.OrdinalIgnoreCase))
         {
             settings.Enabled = false;
-            RestoreThemeOverride();
             Plugin.Config.Save();
             Plugin.Chat.Print("[Keita 工具箱] 已关闭全局主题模糊。");
             return true;
@@ -130,8 +118,6 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         settings.Enabled = !settings.Enabled;
         if (settings.Enabled)
             renderer.ResetFault();
-        else
-            RestoreThemeOverride();
         Plugin.Config.Save();
         Plugin.Chat.Print(settings.Enabled
             ? "[Keita 工具箱] 已开启全局主题模糊。"
@@ -144,25 +130,20 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         var settings = Plugin.Config.WindowBlur;
         var scale = MathF.Max(1f, ImGuiHelpers.GlobalScale);
 
-        if (Plugin.DrawFeatureToggle(
-                "全局主题模糊（ComputeShader 高斯磨砂）",
-                settings.Enabled,
-                value =>
-                {
-                    settings.Enabled = value;
-                    if (value)
-                        renderer.ResetFault();
-                    else
-                        RestoreThemeOverride();
-                }))
-        {
-            if (settings.Enabled)
-                InstallContextHooks();
-        }
+        Plugin.DrawFeatureToggle(
+            "全局主题模糊（ComputeShader 高斯磨砂）",
+            settings.Enabled,
+            value =>
+            {
+                settings.Enabled = value;
+                if (value)
+                    renderer.ResetFault();
+            });
 
         Plugin.DrawHelp(
             "采用与 MissFisher 类似的单次全屏 D3D11 ComputeShader 可分离高斯模糊管线：每帧仅模糊 1 次，零颗粒噪点、多窗口开销恒定，" +
-            "同时覆盖卫月自带窗口、WindowSystem 插件、裸 ImGui.Begin 插件以及弹窗/下拉菜单/提示框，并按需柔化当前卫月主题的背景透明度（关闭或卸载后自动无痕恢复）。");
+            "同时覆盖卫月自带窗口、WindowSystem 插件、裸 ImGui.Begin 插件以及弹窗/下拉菜单/二级菜单/提示框；" +
+            "仅在渲染阶段调整符合条件窗口自身的背景顶点透明度，绝不修改或污染卫月全局主题配置，关闭后立即释放全部显存。");
         Plugin.DrawCommandHelp("/ktb blur", "/ktb blur on", "/ktb blur off", "/ktb blur settings");
 
         DrawStatusBanner(settings);
@@ -231,7 +212,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                 Plugin.Config.Save();
             }
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("磨砂底层叠色（位于模糊画面之上、主题背景之下）");
+                ImGui.SetTooltip("磨砂底层叠色（位于模糊画面之上、窗口背景之下）");
 
             var showBorder = settings.ShowGlassBorder;
             if (ImGui.Checkbox("绘制玻璃边缘微光描边", ref showBorder))
@@ -257,16 +238,14 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         if (ImGui.CollapsingHeader("卫月主题适配", ImGuiTreeNodeFlags.DefaultOpen))
         {
             var overrideOpacity = settings.OverrideThemeOpacity;
-            if (ImGui.Checkbox("自动柔化当前卫月主题的背景不透明度", ref overrideOpacity))
+            if (ImGui.Checkbox("自动柔化已模糊窗口的背景不透明度", ref overrideOpacity))
             {
                 settings.OverrideThemeOpacity = overrideOpacity;
-                if (!overrideOpacity)
-                    RestoreThemeOverride();
                 Plugin.Config.Save();
             }
             Plugin.DrawHelp(
-                "仅在绘制期间临时将不透明主题的背景 Alpha 压低到下方上限，保留主题原本配色，不会修改卫月配置文件；" +
-                "只影响跟随卫月主题的窗口，不影响 AE4/MissFisher 等独立配色插件。");
+                "仅对本帧实际施加模糊的窗口直接柔化其背景与标题栏绘制顶点，绝不改写共享的 ImGui 全局主题，" +
+                "因此不会影响卫月样式编辑器保存/切换主题，也不会误改已排除窗口的透明度。");
 
             if (settings.OverrideThemeOpacity)
             {
@@ -303,7 +282,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                 settings.SuppressDalamudNativeBlur = suppressNative;
                 Plugin.Config.Save();
             }
-            Plugin.DrawHelp("如果你当前使用的卫月主题本身开启了样式编辑器里的模糊，勾选此项可自动用本功能的高斯模糊替代原生带噪点模糊。");
+            Plugin.DrawHelp("仅在自定义模糊贴图成功注入该窗口时才会屏蔽卫月原生模糊，切换降采样或重建纹理时平滑衔接。");
         }
 
         ImGui.Spacing();
@@ -317,7 +296,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             }
 
             var blurPopups = settings.BlurPopupsAndMenus;
-            if (ImGui.Checkbox("弹窗、下拉框、右键菜单与模态对话框", ref blurPopups))
+            if (ImGui.Checkbox("弹窗、下拉框、右键菜单、二级菜单与模态对话框", ref blurPopups))
             {
                 settings.BlurPopupsAndMenus = blurPopups;
                 Plugin.Config.Save();
@@ -393,17 +372,17 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             return;
         }
 
-        if (!hooksInstalled)
+        if (!settings.Enabled)
         {
-            Plugin.DrawColoredWrapped(
-                new Vector4(1f, 0.72f, 0.32f, 1f),
-                "ImGui 上下文钩子未激活，请检查 Dalamud 日志。");
+            Plugin.DrawDisabledWrapped("状态：未启用（零 GPU 与显存开销）。");
             return;
         }
 
-        if (!settings.Enabled)
+        if (!hookInstalled)
         {
-            Plugin.DrawDisabledWrapped("状态：未启用（零 GPU 开销）。");
+            Plugin.DrawColoredWrapped(
+                new Vector4(1f, 0.72f, 0.32f, 1f),
+                "ImGui 上下文钩子正在等待渲染线程就绪……");
             return;
         }
 
@@ -472,7 +451,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             ImGui.TableSetupColumn("窗口名称", ImGuiTableColumnFlags.WidthStretch, 2.4f);
             ImGui.TableSetupColumn("类型", ImGuiTableColumnFlags.WidthFixed, 72f);
             ImGui.TableSetupColumn("状态", ImGuiTableColumnFlags.WidthStretch, 1.3f);
-            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 76f);
+            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 84f);
             ImGui.TableHeadersRow();
 
             for (var i = 0; i < inspectedWindows.Count; i++)
@@ -501,15 +480,26 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                     ImGui.TextColored(new Vector4(0.72f, 0.72f, 0.76f, 1f), item.StatusText);
 
                 ImGui.TableNextColumn();
-                if (item.IsUserExcluded)
+                switch (item.ExclusionMatch.Kind)
                 {
-                    if (ImGui.SmallButton("取消排除"))
-                        RemoveMatchingExclusions(item.WindowName);
-                }
-                else if (ImGui.SmallButton("排除"))
-                {
-                    var stableId = WindowBlurPolicy.ExtractStableId(item.WindowName);
-                    AddExclusionPattern(stableId.Length > 3 ? stableId : item.WindowName);
+                    case ExclusionMatchKind.ExactOrStableId:
+                        if (ImGui.SmallButton("取消排除"))
+                            RemoveSingleWindowExclusions(item.WindowName);
+                        break;
+
+                    case ExclusionMatchKind.Wildcard:
+                        ImGui.TextDisabled("通配规则");
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip($"由共享通配规则“{item.ExclusionMatch.MatchedPattern}”排除，请在上方排除名单中管理该规则。");
+                        break;
+
+                    default:
+                        if (ImGui.SmallButton("排除"))
+                        {
+                            var stableId = WindowBlurPolicy.ExtractStableId(item.WindowName);
+                            AddExclusionPattern(stableId.Length > 3 ? stableId : item.WindowName);
+                        }
+                        break;
                 }
 
                 ImGui.PopID();
@@ -538,87 +528,80 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         Plugin.Config.Save();
     }
 
-    private void RemoveMatchingExclusions(string windowName)
+    private void RemoveSingleWindowExclusions(string windowName)
     {
-        var list = Plugin.Config.WindowBlur.ExcludedWindows;
-        var removed = list.RemoveAll(pattern => WindowBlurPolicy.MatchesPattern(pattern, windowName));
+        var removed = WindowBlurPolicy.RemoveSingleWindowExclusions(
+            windowName,
+            Plugin.Config.WindowBlur.ExcludedWindows);
         if (removed > 0)
             Plugin.Config.Save();
     }
 
-    private void InstallContextHooks()
+    // Runs exclusively on the ImGui render thread (inside UiBuilder.Draw) between frames.
+    private void SyncLifecycleOnUiThread()
     {
-        if (hooksInstalled || disposed)
+        if (disposed)
+            return;
+
+        var settings = Plugin.Config.WindowBlur;
+        if (!settings.Enabled)
+        {
+            captureScheduledThisFrame = false;
+            lastFrameBlurredCount = 0;
+            lastFrameSuppressedNativeCount = 0;
+            hasPreviousViewportState = false;
+            if (inspectedWindows.Count > 0)
+                inspectedWindows.Clear();
+
+            if (hookInstalled)
+                RemoveRenderPreHook();
+
+            // Safe to release all GPU textures here because the previous frame's RenderDrawData has already finished.
+            if (renderer.CaptureTextureWidth > 0 || renderer.BlurTextureWidth > 0)
+                renderer.ReleaseAllTexturesNow();
+
+            return;
+        }
+
+        if (!hookInstalled)
+            EnsureRenderPreHookInstalled();
+    }
+
+    private void EnsureRenderPreHookInstalled()
+    {
+        if (hookInstalled || disposed)
             return;
 
         var ctx = ImGui.GetCurrentContext();
         if (ctx.Handle == null)
-        {
-            Plugin.Log.Warning("ImGui context was not available when installing WindowBlurFeature hooks.");
             return;
-        }
 
         try
         {
-            var newFrameHook = new ImGuiContextHook(
-                type: ImGuiContextHookType.NewFramePost,
-                callback: NewFramePostCallback);
-            newFramePostHookId = ImGuiP.AddContextHook(ctx, ref newFrameHook);
-
             var renderPreHook = new ImGuiContextHook(
                 type: ImGuiContextHookType.RenderPre,
                 callback: RenderPreCallback);
             renderPreHookId = ImGuiP.AddContextHook(ctx, ref renderPreHook);
-
-            var renderPostHook = new ImGuiContextHook(
-                type: ImGuiContextHookType.RenderPost,
-                callback: RenderPostCallback);
-            renderPostHookId = ImGuiP.AddContextHook(ctx, ref renderPostHook);
-
-            hooksInstalled = newFramePostHookId != 0 && renderPreHookId != 0 && renderPostHookId != 0;
-            if (!hooksInstalled)
-                RemoveContextHooks();
+            hookInstalled = renderPreHookId != 0;
         }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "Failed to install ImGui context hooks for WindowBlurFeature.");
-            RemoveContextHooks();
+            Plugin.Log.Error(ex, "Failed to install ImGui RenderPre hook for WindowBlurFeature.");
+            RemoveRenderPreHook();
         }
     }
 
-    private void RemoveContextHooks()
+    private void RemoveRenderPreHook()
     {
-        var ctx = ImGui.GetCurrentContext();
-        if (ctx.Handle != null)
+        if (renderPreHookId != 0)
         {
-            if (newFramePostHookId != 0)
-                ImGuiP.RemoveContextHook(ctx, newFramePostHookId);
-            if (renderPreHookId != 0)
+            var ctx = ImGui.GetCurrentContext();
+            if (ctx.Handle != null)
                 ImGuiP.RemoveContextHook(ctx, renderPreHookId);
-            if (renderPostHookId != 0)
-                ImGuiP.RemoveContextHook(ctx, renderPostHookId);
         }
 
-        newFramePostHookId = 0;
         renderPreHookId = 0;
-        renderPostHookId = 0;
-        hooksInstalled = false;
-    }
-
-    private static void OnNewFramePostStatic(ImGuiContext* ctx, ImGuiContextHook* _)
-    {
-        var instance = Volatile.Read(ref activeInstance);
-        if (instance == null || instance.disposed || ctx == null)
-            return;
-
-        try
-        {
-            instance.OnNewFramePost(ctx);
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.Error(ex, "WindowBlurFeature NewFramePost hook failed.");
-        }
+        hookInstalled = false;
     }
 
     private static void OnRenderPreStatic(ImGuiContext* ctx, ImGuiContextHook* _)
@@ -637,22 +620,6 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         }
     }
 
-    private static void OnRenderPostStatic(ImGuiContext* ctx, ImGuiContextHook* _)
-    {
-        var instance = Volatile.Read(ref activeInstance);
-        if (instance == null || instance.disposed || ctx == null)
-            return;
-
-        try
-        {
-            instance.RestoreThemeOverride(ctx);
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.Error(ex, "WindowBlurFeature RenderPost hook failed.");
-        }
-    }
-
     private static void OnRenderCaptureStatic(ImDrawList* drawList, ImDrawCmd* cmd)
     {
         var instance = Volatile.Read(ref activeInstance);
@@ -661,85 +628,6 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
 
         instance.captureScheduledThisFrame = false;
         instance.renderer.CaptureAndBlurFromActiveContext(in instance.pendingGpuParams);
-    }
-
-    private void OnNewFramePost(ImGuiContext* ctx)
-    {
-        var settings = Plugin.Config.WindowBlur;
-        if (!settings.Enabled || !settings.OverrideThemeOpacity || renderer.IsFaulted)
-        {
-            RestoreThemeOverride(ctx);
-            return;
-        }
-
-        // Only soften theme opacity once our blur pipeline has produced at least one valid frame,
-        // or immediately if the renderer is initializing cleanly.
-        ApplyThemeOverride(ctx, settings);
-    }
-
-    private void ApplyThemeOverride(ImGuiContext* ctx, WindowBlurSettings settings)
-    {
-        if (themeOverrideActive)
-            RestoreThemeOverride(ctx);
-
-        savedThemeColorCount = 0;
-        ref var style = ref ctx->Style;
-
-        OverrideThemeSlots(ref style, ManagedWindowThemeColors, settings.WindowBgMaxAlpha);
-        OverrideThemeSlots(ref style, ManagedPopupThemeColors, settings.PopupBgMaxAlpha);
-        OverrideThemeSlots(ref style, ManagedTitleThemeColors, settings.TitleBgMaxAlpha);
-        themeOverrideActive = savedThemeColorCount > 0;
-    }
-
-    private void OverrideThemeSlots(ref ImGuiStyle style, ImGuiCol[] slots, float targetMaxAlpha)
-    {
-        for (var i = 0; i < slots.Length; i++)
-        {
-            var slot = slots[i];
-            var original = style.Colors[(int)slot];
-            var effectiveAlpha = WindowBlurPolicy.ComputeEffectiveThemeAlpha(original.W, targetMaxAlpha);
-            if (MathF.Abs(effectiveAlpha - original.W) <= 0.0005f)
-                continue;
-
-            if (savedThemeColorCount < savedThemeColors.Length)
-                savedThemeColors[savedThemeColorCount++] = new SavedStyleColor(slot, original);
-
-            style.Colors[(int)slot] = original with { W = effectiveAlpha };
-        }
-    }
-
-    private void RestoreThemeOverride()
-    {
-        if (!themeOverrideActive)
-            return;
-
-        var ctx = ImGui.GetCurrentContext();
-        if (ctx.Handle != null)
-            RestoreThemeOverride(ctx.Handle);
-        else
-        {
-            savedThemeColorCount = 0;
-            themeOverrideActive = false;
-        }
-    }
-
-    private void RestoreThemeOverride(ImGuiContext* ctx)
-    {
-        if (!themeOverrideActive)
-            return;
-
-        if (ctx != null)
-        {
-            ref var style = ref ctx->Style;
-            for (var i = 0; i < savedThemeColorCount; i++)
-            {
-                var saved = savedThemeColors[i];
-                style.Colors[(int)saved.Slot] = saved.OriginalColor;
-            }
-        }
-
-        savedThemeColorCount = 0;
-        themeOverrideActive = false;
     }
 
     private void OnRenderPre(ImGuiContext* ctx)
@@ -802,36 +690,42 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         for (var i = 0; i < windowCount; i++)
         {
             var win = windowsData[i].Handle;
-            if (win == null || win->WasActive == 0 || win->Hidden != 0 || win->DrawList == null)
+            // Use Active (current frame) rather than WasActive (previous frame) so first-frame and closed windows track accurately.
+            if (win == null || win->Active == 0 || win->Hidden != 0 || win->DrawList == null)
                 continue;
 
             var flags = win->Flags;
-            var isChild = flags.HasFlag(ImGuiWindowFlags.ChildWindow);
-            if (isChild)
+            var isTooltip = flags.HasFlag(ImGuiWindowFlags.Tooltip);
+            var isPopupOrMenu = flags.HasFlag(ImGuiWindowFlags.Popup) ||
+                                flags.HasFlag(ImGuiWindowFlags.Modal) ||
+                                flags.HasFlag(ImGuiWindowFlags.ChildMenu);
+            // Nested submenus carry both ChildWindow and ChildMenu; only skip true inline BeginChild regions.
+            var isInlineChild = WindowBlurPolicy.IsInlineChildWindow(
+                flags.HasFlag(ImGuiWindowFlags.ChildWindow),
+                isPopupOrMenu,
+                isTooltip);
+            if (isInlineChild)
                 continue;
 
             var windowName = ReadWindowName(win);
             var isDockHost = flags.HasFlag(ImGuiWindowFlags.DockNodeHost);
             var isDockTabChild = IsDockTabCoveredByOpaqueHost(win, isDockHost);
-            var isTooltip = flags.HasFlag(ImGuiWindowFlags.Tooltip);
-            var isPopupOrMenu = flags.HasFlag(ImGuiWindowFlags.Popup) ||
-                                flags.HasFlag(ImGuiWindowFlags.Modal) ||
-                                flags.HasFlag(ImGuiWindowFlags.ChildMenu);
-            var hasVisibleBg = !flags.HasFlag(ImGuiWindowFlags.NoBackground) &&
-                               HasVisibleWindowBackground(win);
+            var bgAnalysis = !flags.HasFlag(ImGuiWindowFlags.NoBackground)
+                ? AnalyzeOpeningBackgroundCommand(win, out var bgCmdIndex)
+                : SetInvalidBackgroundCmd(out bgCmdIndex);
 
             var candidate = new WindowBlurCandidate(
                 WindowName: windowName,
-                IsActive: win->WasActive != 0,
+                IsActive: win->Active != 0,
                 IsHidden: win->Hidden != 0,
                 IsMainViewport: win->ViewportId == mainViewport.ID,
-                IsChildWindow: isChild,
+                IsChildWindow: isInlineChild,
                 IsNoBackground: flags.HasFlag(ImGuiWindowFlags.NoBackground),
                 IsPopupOrMenu: isPopupOrMenu,
                 IsTooltip: isTooltip,
                 IsDockNodeHost: isDockHost,
                 IsDockTabChild: isDockTabChild,
-                HasVisibleBackground: hasVisibleBg,
+                HasVisibleBackground: bgAnalysis.HasVisibleBackground,
                 Pos: win->Pos,
                 Size: win->Size,
                 ViewportPos: vpPos,
@@ -848,15 +742,12 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                         decision.Category,
                         Blurred: false,
                         StatusText: $"跳过（{decision.SkipReason}）",
-                        IsUserExcluded: WindowBlurPolicy.IsUserExcluded(windowName, settings.ExcludedWindows)));
+                        ExclusionMatch: WindowBlurPolicy.FindExclusionMatch(windowName, settings.ExcludedWindows)));
                 }
                 continue;
             }
 
             anyEligibleWindow = true;
-
-            if (settings.SuppressDalamudNativeBlur && NeutralizeDalamudNativeBlur(win->DrawList))
-                lastFrameSuppressedNativeCount++;
 
             var injected = false;
             if (canDrawBackdrop)
@@ -864,6 +755,24 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                 var rect = WindowBlurPolicy.ComputeBackdropRect(win->Pos, win->Size, vpPos, vpSize);
                 if (rect.IsValid)
                 {
+                    // Soften only this blurred window's own background/titlebar vertices; global ImGuiStyle stays untouched.
+                    if (settings.OverrideThemeOpacity && bgCmdIndex >= 0)
+                    {
+                        var bodyMaxAlpha = decision.Category == WindowBlurCategory.NormalWindow
+                            ? settings.WindowBgMaxAlpha
+                            : settings.PopupBgMaxAlpha;
+                        SoftenOpeningBackgroundCommand(
+                            win->DrawList,
+                            bgCmdIndex,
+                            in bgAnalysis,
+                            bodyMaxAlpha,
+                            settings.TitleBgMaxAlpha);
+                    }
+
+                    // Suppress Dalamud's native Kawase blur only once our custom blurred backdrop is actually injected.
+                    if (settings.SuppressDalamudNativeBlur && NeutralizeDalamudNativeBlur(win->DrawList))
+                        lastFrameSuppressedNativeCount++;
+
                     InjectWindowBackdrop(
                         win->DrawList,
                         in rect,
@@ -884,7 +793,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                     decision.Category,
                     Blurred: injected,
                     StatusText: injected ? "已模糊" : "准备中",
-                    IsUserExcluded: false));
+                    ExclusionMatch: new ExclusionMatch(ExclusionMatchKind.None, string.Empty)));
             }
         }
 
@@ -949,77 +858,113 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         return neutralized;
     }
 
-    private static bool HasVisibleWindowBackground(ImGuiWindow* win)
+    private static WindowBackgroundAnalysis SetInvalidBackgroundCmd(out int cmdIndex)
     {
+        cmdIndex = -1;
+        return default;
+    }
+
+    private static WindowBackgroundAnalysis AnalyzeOpeningBackgroundCommand(ImGuiWindow* win, out int cmdIndex)
+    {
+        cmdIndex = -1;
         var drawList = win->DrawList;
         if (drawList == null ||
+            drawList->Data == null ||
             drawList->CmdBuffer.Size == 0 ||
             drawList->VtxBuffer.Size < 4 ||
             drawList->IdxBuffer.Size < 6)
         {
-            return false;
+            return default;
         }
 
         var fontTexId = drawList->TextureIdStack.Size > 0
             ? drawList->TextureIdStack.Data[0]
             : default;
-
         var cmds = drawList->CmdBuffer.Data;
         var cmdCount = drawList->CmdBuffer.Size;
-        var vtxData = drawList->VtxBuffer.Data;
-        var vtxCount = (uint)drawList->VtxBuffer.Size;
-        var idxData = drawList->IdxBuffer.Data;
-        var idxCount = (uint)drawList->IdxBuffer.Size;
 
-        var minX = float.MaxValue;
-        var maxX = float.MinValue;
-        var minY = float.MaxValue;
-        var maxY = float.MinValue;
-        var inspectedFontCmds = 0;
-
-        for (var c = 0; c < cmdCount && inspectedFontCmds < 2; c++)
+        for (var c = 0; c < cmdCount; c++)
         {
             ref var cmd = ref cmds[c];
             if (cmd.UserCallback != null || cmd.ElemCount < 6)
                 continue;
 
-            // The first geometry command of a window with a visible background always uses the font atlas texture.
-            if (inspectedFontCmds == 0 && fontTexId.Handle != 0 && cmd.TextureId.Handle != fontTexId.Handle)
-                return false;
-
+            // The opening geometry command of a window with a visible background always uses the font atlas texture.
             if (fontTexId.Handle != 0 && cmd.TextureId.Handle != fontTexId.Handle)
-                break;
+                return default;
 
-            inspectedFontCmds++;
-            var sampleCount = Math.Min(cmd.ElemCount, 72u);
-            for (var k = 0u; k < sampleCount; k++)
+            if (!TryGetCommandGeometry(drawList, in cmd, out var vertices, out var indices))
+                return default;
+
+            var hasTitleBar = !win->Flags.HasFlag(ImGuiWindowFlags.NoTitleBar);
+            var titleBarHeight = 0f;
+            if (hasTitleBar)
             {
-                var idxPos = cmd.IdxOffset + k;
-                if (idxPos >= idxCount)
-                    break;
-
-                var vtxPos = cmd.VtxOffset + idxData[idxPos];
-                if (vtxPos >= vtxCount)
-                    continue;
-
-                var vtx = vtxData[vtxPos];
-                if ((vtx.Col >> 24) < 8u)
-                    continue;
-
-                if (vtx.Pos.X < minX) minX = vtx.Pos.X;
-                if (vtx.Pos.X > maxX) maxX = vtx.Pos.X;
-                if (vtx.Pos.Y < minY) minY = vtx.Pos.Y;
-                if (vtx.Pos.Y > maxY) maxY = vtx.Pos.Y;
+                var titleRect = new ImGuiWindowPtr(win).TitleBarRect();
+                titleBarHeight = MathF.Max(0f, titleRect.Max.Y - titleRect.Min.Y);
             }
+
+            var analysis = WindowBlurPolicy.AnalyzeWindowBackground(
+                vertices,
+                indices,
+                drawList->Data->TexUvWhitePixel,
+                win->Pos,
+                win->Size,
+                titleBarHeight,
+                hasTitleBar,
+                win->Collapsed != 0);
+            if (analysis.HasVisibleBackground)
+                cmdIndex = c;
+            return analysis;
         }
 
-        if (minX > maxX || minY > maxY)
+        return default;
+    }
+
+    private static void SoftenOpeningBackgroundCommand(
+        ImDrawList* drawList,
+        int cmdIndex,
+        in WindowBackgroundAnalysis analysis,
+        float bodyMaxAlpha,
+        float titleMaxAlpha)
+    {
+        if (cmdIndex < 0 || cmdIndex >= drawList->CmdBuffer.Size)
+            return;
+
+        ref var cmd = ref drawList->CmdBuffer.Data[cmdIndex];
+        if (!TryGetCommandGeometry(drawList, in cmd, out var vertices, out var indices))
+            return;
+
+        WindowBlurPolicy.SoftenBackgroundVertices(vertices, indices, in analysis, bodyMaxAlpha, titleMaxAlpha);
+    }
+
+    private static bool TryGetCommandGeometry(
+        ImDrawList* drawList,
+        in ImDrawCmd cmd,
+        out Span<BlurGeometryVertex> vertices,
+        out ReadOnlySpan<ushort> indices)
+    {
+        vertices = default;
+        indices = default;
+
+        var vtxOffset = (int)cmd.VtxOffset;
+        var idxOffset = (int)cmd.IdxOffset;
+        if (vtxOffset < 0 ||
+            idxOffset < 0 ||
+            vtxOffset >= drawList->VtxBuffer.Size ||
+            idxOffset >= drawList->IdxBuffer.Size)
+        {
+            return false;
+        }
+
+        var vtxCount = drawList->VtxBuffer.Size - vtxOffset;
+        var idxCount = Math.Min((int)cmd.ElemCount, drawList->IdxBuffer.Size - idxOffset);
+        if (vtxCount < 4 || idxCount < 6)
             return false;
 
-        var coveredW = maxX - minX;
-        var coveredH = maxY - minY;
-        return coveredW >= win->Size.X - 8f &&
-               coveredH >= MathF.Min(win->Size.Y * 0.45f, 18f);
+        vertices = new Span<BlurGeometryVertex>((BlurGeometryVertex*)drawList->VtxBuffer.Data + vtxOffset, vtxCount);
+        indices = new ReadOnlySpan<ushort>(drawList->IdxBuffer.Data + idxOffset, idxCount);
+        return true;
     }
 
     private static void InjectWindowBackdrop(

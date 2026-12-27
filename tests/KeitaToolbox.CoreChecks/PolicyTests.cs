@@ -1311,6 +1311,199 @@ public sealed class PolicyTests
         CollectionAssert.AreEqual(new[] { "Foo", "Bar*" }, config.WindowBlur.ExcludedWindows);
     }
 
+    [TestMethod]
+    public void WindowBlurPolicyAnalyzesBackgroundGeometryAndSoftensOnlyBackgroundVertices()
+    {
+        var whiteUv = new Vector2(0.001f, 0.001f);
+        var glyphUv = new Vector2(0.42f, 0.73f);
+        var winPos = new Vector2(100f, 50f);
+        var winSize = new Vector2(400f, 300f);
+        const float titleH = 26f;
+
+        // 1) Normal window with opaque body + title bar + inner widget + text glyph.
+        var vtx = new List<BlurGeometryVertex>();
+        var idx = new List<ushort>();
+        const uint bodyCol = 0xF0101216u; // alpha 240 (~0.94)
+        const uint titleCol = 0xE6201830u; // alpha 230 (~0.90)
+        const uint widgetCol = 0xFF3366AAu; // alpha 255
+        const uint textCol = 0xFFFFFFFFu; // alpha 255
+
+        AddQuad(vtx, idx, new Vector2(100f, 76f), new Vector2(500f, 350f), whiteUv, bodyCol);
+        // Add an AA fringe triangle with alpha 0 and identical RGB to simulate rounded-corner AA.
+        var fringeStart = (ushort)vtx.Count;
+        vtx.Add(new BlurGeometryVertex { Pos = new Vector2(100f, 76f), Uv = whiteUv, Col = bodyCol });
+        vtx.Add(new BlurGeometryVertex { Pos = new Vector2(99.5f, 76f), Uv = whiteUv, Col = bodyCol & 0x00FFFFFFu });
+        vtx.Add(new BlurGeometryVertex { Pos = new Vector2(99.5f, 350f), Uv = whiteUv, Col = bodyCol & 0x00FFFFFFu });
+        idx.Add(fringeStart);
+        idx.Add((ushort)(fringeStart + 1));
+        idx.Add((ushort)(fringeStart + 2));
+
+        var titleVtxStart = vtx.Count;
+        AddQuad(vtx, idx, new Vector2(100f, 50f), new Vector2(500f, 76f), whiteUv, titleCol);
+        var widgetVtxStart = vtx.Count;
+        AddQuad(vtx, idx, new Vector2(120f, 100f), new Vector2(220f, 130f), whiteUv, widgetCol);
+        var textVtxStart = vtx.Count;
+        AddQuad(vtx, idx, new Vector2(130f, 105f), new Vector2(200f, 125f), glyphUv, textCol);
+
+        var vtxArray = vtx.ToArray();
+        var idxArray = idx.ToArray();
+        var analysis = WindowBlurPolicy.AnalyzeWindowBackground(
+            vtxArray,
+            idxArray,
+            whiteUv,
+            winPos,
+            winSize,
+            titleH,
+            hasTitleBar: true,
+            isCollapsed: false);
+
+        Assert.IsTrue(analysis.HasVisibleBackground);
+        Assert.IsFalse(analysis.BodyIndices.IsEmpty);
+        Assert.IsFalse(analysis.TitleBarIndices.IsEmpty);
+
+        WindowBlurPolicy.SoftenBackgroundVertices(vtxArray, idxArray, analysis, bodyMaxAlpha: 0.62f, titleMaxAlpha: 0.74f);
+        // Body vertex alpha capped to ~0.62 (158), AA fringe remains 0, title bar capped to ~0.74 (189).
+        Assert.AreEqual(158u, vtxArray[0].Col >> 24);
+        Assert.AreEqual(bodyCol & 0x00FFFFFFu, vtxArray[0].Col & 0x00FFFFFFu);
+        Assert.AreEqual(0u, vtxArray[fringeStart + 1].Col >> 24);
+        Assert.AreEqual(189u, vtxArray[titleVtxStart].Col >> 24);
+        // Inner widgets and text glyphs are completely untouched.
+        Assert.AreEqual(widgetCol, vtxArray[widgetVtxStart].Col);
+        Assert.AreEqual(textCol, vtxArray[textVtxStart].Col);
+
+        // 2) SetNextWindowBgAlpha(0) with title bar + 1px border must be rejected (no false positive).
+        var transparentWithTitle = new List<BlurGeometryVertex>();
+        var transparentWithTitleIdx = new List<ushort>();
+        AddQuad(transparentWithTitle, transparentWithTitleIdx, new Vector2(100f, 50f), new Vector2(500f, 76f), whiteUv, titleCol);
+        AddThinBorder(transparentWithTitle, transparentWithTitleIdx, winPos, winPos + winSize, whiteUv, 0x80FFFFFFu);
+
+        var titleOnlyAnalysis = WindowBlurPolicy.AnalyzeWindowBackground(
+            transparentWithTitle.ToArray(),
+            transparentWithTitleIdx.ToArray(),
+            whiteUv,
+            winPos,
+            winSize,
+            titleH,
+            hasTitleBar: true,
+            isCollapsed: false);
+        Assert.IsFalse(titleOnlyAnalysis.HasVisibleBackground);
+
+        // 3) SetNextWindowBgAlpha(0) without title bar, only 1px border, must also be rejected.
+        var borderOnly = new List<BlurGeometryVertex>();
+        var borderOnlyIdx = new List<ushort>();
+        AddThinBorder(borderOnly, borderOnlyIdx, winPos, winPos + winSize, whiteUv, 0x80FFFFFFu);
+
+        var borderOnlyAnalysis = WindowBlurPolicy.AnalyzeWindowBackground(
+            borderOnly.ToArray(),
+            borderOnlyIdx.ToArray(),
+            whiteUv,
+            winPos,
+            winSize,
+            0f,
+            hasTitleBar: false,
+            isCollapsed: false);
+        Assert.IsFalse(borderOnlyAnalysis.HasVisibleBackground);
+
+        // 4) Collapsed window with opaque title bar is accepted and softens only title bar vertices.
+        var collapsedVtx = new List<BlurGeometryVertex>();
+        var collapsedIdx = new List<ushort>();
+        AddQuad(collapsedVtx, collapsedIdx, winPos, new Vector2(500f, 76f), whiteUv, titleCol);
+        var collapsedAnalysis = WindowBlurPolicy.AnalyzeWindowBackground(
+            collapsedVtx.ToArray(),
+            collapsedIdx.ToArray(),
+            whiteUv,
+            winPos,
+            new Vector2(400f, titleH),
+            titleH,
+            hasTitleBar: true,
+            isCollapsed: true);
+        Assert.IsTrue(collapsedAnalysis.HasVisibleBackground);
+        Assert.IsTrue(collapsedAnalysis.BodyIndices.IsEmpty);
+        Assert.IsFalse(collapsedAnalysis.TitleBarIndices.IsEmpty);
+    }
+
+    [TestMethod]
+    public void WindowBlurPolicyHandlesNestedSubmenusAndPreservesSharedWildcardExclusions()
+    {
+        // Nested ImGui submenus carry both ChildWindow and ChildMenu flags; they must not be treated as inline children.
+        Assert.IsFalse(WindowBlurPolicy.IsInlineChildWindow(
+            hasChildWindowFlag: true,
+            isPopupOrMenu: true,
+            isTooltip: false));
+        Assert.IsTrue(WindowBlurPolicy.IsInlineChildWindow(
+            hasChildWindowFlag: true,
+            isPopupOrMenu: false,
+            isTooltip: false));
+
+        var settings = new WindowBlurSettings { Enabled = true };
+        var submenu = new WindowBlurCandidate(
+            WindowName: "##Menu_01",
+            IsActive: true,
+            IsHidden: false,
+            IsMainViewport: true,
+            IsChildWindow: WindowBlurPolicy.IsInlineChildWindow(true, isPopupOrMenu: true, isTooltip: false),
+            IsNoBackground: false,
+            IsPopupOrMenu: true,
+            IsTooltip: false,
+            IsDockNodeHost: false,
+            IsDockTabChild: false,
+            HasVisibleBackground: true,
+            Pos: new Vector2(300f, 200f),
+            Size: new Vector2(180f, 120f),
+            ViewportPos: Vector2.Zero,
+            ViewportSize: new Vector2(1920f, 1080f));
+        var decision = WindowBlurPolicy.EvaluateWindow(submenu, settings);
+        Assert.IsTrue(decision.ShouldBlur);
+        Assert.AreEqual(WindowBlurCategory.PopupOrMenu, decision.Category);
+
+        // Removing single-window exclusions must never delete a shared wildcard rule like "Foo*".
+        var rules = new List<string> { "Foo*", "ExactWin###ExactId" };
+        Assert.AreEqual(ExclusionMatchKind.Wildcard, WindowBlurPolicy.FindExclusionMatch("FooA", rules).Kind);
+        Assert.AreEqual("Foo*", WindowBlurPolicy.FindExclusionMatch("FooA", rules).MatchedPattern);
+        Assert.AreEqual(0, WindowBlurPolicy.RemoveSingleWindowExclusions("FooA", rules));
+        CollectionAssert.AreEqual(new[] { "Foo*", "ExactWin###ExactId" }, rules);
+        Assert.IsTrue(WindowBlurPolicy.IsUserExcluded("FooB", rules));
+
+        Assert.AreEqual(ExclusionMatchKind.ExactOrStableId, WindowBlurPolicy.FindExclusionMatch("Dynamic###ExactId", rules).Kind);
+        Assert.AreEqual(1, WindowBlurPolicy.RemoveSingleWindowExclusions("Dynamic###ExactId", rules));
+        CollectionAssert.AreEqual(new[] { "Foo*" }, rules);
+    }
+
+    private static void AddQuad(
+        List<BlurGeometryVertex> vertices,
+        List<ushort> indices,
+        Vector2 min,
+        Vector2 max,
+        Vector2 uv,
+        uint col)
+    {
+        var start = (ushort)vertices.Count;
+        vertices.Add(new BlurGeometryVertex { Pos = new Vector2(min.X, min.Y), Uv = uv, Col = col });
+        vertices.Add(new BlurGeometryVertex { Pos = new Vector2(max.X, min.Y), Uv = uv, Col = col });
+        vertices.Add(new BlurGeometryVertex { Pos = new Vector2(max.X, max.Y), Uv = uv, Col = col });
+        vertices.Add(new BlurGeometryVertex { Pos = new Vector2(min.X, max.Y), Uv = uv, Col = col });
+        indices.Add(start);
+        indices.Add((ushort)(start + 1));
+        indices.Add((ushort)(start + 2));
+        indices.Add(start);
+        indices.Add((ushort)(start + 2));
+        indices.Add((ushort)(start + 3));
+    }
+
+    private static void AddThinBorder(
+        List<BlurGeometryVertex> vertices,
+        List<ushort> indices,
+        Vector2 min,
+        Vector2 max,
+        Vector2 uv,
+        uint col)
+    {
+        AddQuad(vertices, indices, new Vector2(min.X, min.Y), new Vector2(max.X, min.Y + 1f), uv, col);
+        AddQuad(vertices, indices, new Vector2(min.X, max.Y - 1f), new Vector2(max.X, max.Y), uv, col);
+        AddQuad(vertices, indices, new Vector2(min.X, min.Y), new Vector2(min.X + 1f, max.Y), uv, col);
+        AddQuad(vertices, indices, new Vector2(max.X - 1f, min.Y), new Vector2(max.X, max.Y), uv, col);
+    }
+
     private sealed class StubPluginInterface : IDalamudPluginInterface
     {
         public int SaveAttempts { get; private set; }
