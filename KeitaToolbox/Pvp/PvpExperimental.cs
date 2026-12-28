@@ -97,7 +97,12 @@ public sealed class PvpZoneCaptureSettings
 
 internal enum PvpPacketState
 {
-    Ready, InvalidAction, Blacklisted, Disabled, NotInGame, OpcodeMissing, NetworkUnready, InvalidLength,
+    Ready, InvalidAction, Blacklisted, Disabled, NotInGame, OpcodeMissing, NetworkUnready, InvalidLength, Unconfirmed,
+}
+
+internal readonly record struct PvpPacketAttempt(PvpPacketState State, ushort Sequence = 0, Exception? Error = null)
+{
+    internal bool Invoked => State == PvpPacketState.Unconfirmed;
 }
 
 internal readonly record struct PvpPacketSample(bool IsLocation, int Opcode, uint LengthField,
@@ -304,59 +309,74 @@ internal sealed class PvpPacketHistory
 
 internal sealed class PvpPacketSequencer
 {
-    private bool initialized;
-    private ushort lastSent;
+    private ushort? lastAttempt;
 
-    internal ushort Next(ushort gameLastUsed)
+    internal PvpPacketAttempt Dispatch<T>(ushort gameLastUsed, Func<ushort, T> prepare, Action<T> send)
     {
-        var baseline = gameLastUsed;
-        if (initialized && unchecked((short)(gameLastUsed - lastSent)) <= 0) baseline = lastSent;
-        lastSent = PvpPacketRules.NextSequence(baseline);
-        initialized = true;
-        return lastSent;
+        var baseline = lastAttempt is { } last && unchecked((short)(gameLastUsed - last)) <= 0 ? last : gameLastUsed;
+        var sequence = PvpPacketRules.NextSequence(baseline);
+        T packet;
+        try { packet = prepare(sequence); }
+        catch (Exception ex) { return new(PvpPacketState.NetworkUnready, Error: ex); }
+
+        // A void send cannot prove delivery, even if it throws after dispatch.
+        lastAttempt = sequence;
+        try { send(packet); }
+        catch (Exception ex) { return new(PvpPacketState.Unconfirmed, sequence, ex); }
+        return new(PvpPacketState.Unconfirmed, sequence);
     }
 
-    internal void Reset()
-    {
-        initialized = false;
-        lastSent = 0;
-    }
+    internal void Reset() => lastAttempt = null;
 }
 
 internal sealed class PvpPacketSubmitGate
 {
     internal const int AnimationLockMs = 600, DefaultInFlightMs = 1000;
-    private long animationLockUntil;
-    private readonly Dictionary<uint, long> inFlight = [];
+    private readonly Dictionary<uint, (PvpActionSnapshot Move, ushort Sequence, long Until)> inFlight = [];
+    internal long AnimationLockUntil { get; private set; }
+    internal bool HasPending => inFlight.Count != 0;
 
-    internal bool IsAnimationLocked(long now) => now < animationLockUntil;
+    internal bool IsAnimationLocked(long now) => now < AnimationLockUntil;
 
-    internal bool IsActionInFlight(uint actionId, long now)
+    internal bool IsActionInFlight(uint actionId, long now) =>
+        inFlight.TryGetValue(actionId, out var pending) && now < pending.Until;
+
+    internal bool IsLimitInFlight(long now)
     {
-        if (!inFlight.TryGetValue(actionId, out var until)) return false;
-        if (now < until) return true;
-        inFlight.Remove(actionId);
+        foreach (var pending in inFlight.Values)
+            if (pending.Move.Limit && now < pending.Until) return true;
         return false;
     }
 
-    internal void RecordSubmitted(uint actionId, long now, int inFlightMs = DefaultInFlightMs)
+    internal bool TrackAttempt(PvpPacketAttempt attempt, PvpActionSnapshot move)
     {
-        animationLockUntil = Math.Max(animationLockUntil, now + AnimationLockMs);
-        inFlight[actionId] = now + Math.Clamp(inFlightMs, AnimationLockMs, 2000);
-        if (inFlight.Count > 32) Prune(now);
+        if (!attempt.Invoked) return false;
+        var timeout = move.Limit ? PvpLimitBreak.ConfirmationMs : DefaultInFlightMs;
+        inFlight[move.Action] = (move, attempt.Sequence, move.Time + timeout);
+        return true;
     }
 
-    internal void ConfirmAction(uint actionId) => inFlight.Remove(actionId);
+    internal bool TryConfirm(PvpEvent hit, out PvpActionSnapshot move)
+    {
+        move = default;
+        if (!hit.Primary || !inFlight.TryGetValue(hit.Action, out var pending) ||
+            hit.SourceSequence != pending.Sequence || hit.Time < pending.Move.Time || hit.Time >= pending.Until)
+            return false;
+        inFlight.Remove(hit.Action);
+        move = pending.Move;
+        AnimationLockUntil = Math.Max(AnimationLockUntil, move.Time + AnimationLockMs);
+        return true;
+    }
+
+    internal void Expire(long now)
+    {
+        foreach (var (action, pending) in inFlight)
+            if (now >= pending.Until) inFlight.Remove(action);
+    }
 
     internal void Reset()
     {
-        animationLockUntil = 0;
+        AnimationLockUntil = 0;
         inFlight.Clear();
-    }
-
-    private void Prune(long now)
-    {
-        foreach (var key in new List<uint>(inFlight.Keys))
-            if (inFlight[key] <= now) inFlight.Remove(key);
     }
 }

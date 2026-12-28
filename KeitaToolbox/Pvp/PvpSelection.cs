@@ -152,10 +152,20 @@ internal sealed class PvpNinjaDelay
 
 internal readonly record struct PvpIntent(uint Action, PvpUnit Target, string Reason, Vector3? Point = null,
     bool Select = false, bool Restore = false, bool Limit = false, int Hits = 0, bool Defense = false,
-    bool Mirror = false);
+    bool Mirror = false)
+{
+    // Unit instances are reused on the next scan.
+    internal PvpActionSnapshot Snapshot(long time, bool limit = false) =>
+        new(Action, Target.Id, Reason, time, Defense, Limit || limit, Math.Max(Hits, Target.Enemy ? 1 : 0));
+}
+
+internal readonly record struct PvpActionSnapshot(uint Action, uint Target, string Reason, long Time,
+    bool Defense, bool Limit, int Hits);
+
+internal enum PvpActionResult { Rejected, Pending, Accepted }
 
 internal readonly record struct PvpEvent(uint Caster, uint Target, uint Action, long Time, Vector3? Point = null,
-    uint Status = 0, uint Sequence = 0, bool Primary = true);
+    uint Status = 0, uint Sequence = 0, bool Primary = true, ushort? SourceSequence = null);
 
 // Pending effects may be reported before the status itself reaches the object table.
 internal sealed class PvpThreats

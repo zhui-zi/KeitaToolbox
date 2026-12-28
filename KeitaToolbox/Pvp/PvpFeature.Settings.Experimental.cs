@@ -170,12 +170,13 @@ internal sealed unsafe partial class PvpFeature
                 p.PacketLengthOverride = (uint)Math.Clamp(declared, 0, 1024);
                 edited = true;
             }
-            Hint("自动长度默认写入 48 字节（与 OmenTools UseAction 包体一致）。若抓到的真实包长度字段不同，可用上方数值校准（48 至 1024）；发包失败时继续使用原生 ActionManager。");
+            Hint("自动长度默认写入 48 字节（与 OmenTools UseAction 包体一致）。若抓到的真实包长度字段不同，可用上方数值校准（48 至 1024）。");
+            Hint("自动化在发包前检查失败或无法观察技能生效时使用游戏原生释放。调用发包接口后等待对应技能生效，结果不明时不会立即补发。");
             if (!PvpPacketRules.IsSafeLength(p.PacketLengthOverride))
                 Plugin.DrawColoredWrapped(warning, "长度字段过短，已停止发送。请检查设置。");
             if (experimentalSamples?.Failure is { } sampleError && p.CaptureRealPackets)
                 Plugin.DrawColoredWrapped(warning, $"样本抓取不可用（{sampleError.GetType().Name}）。");
-            var state = EvaluateExperimentalPacket(0, false, checkAction: false);
+            var state = EvaluateExperimentalPacket(0, false, out _, checkAction: false);
             Plugin.DrawWrapped($"当前状态：{StateText(state)}" +
                 (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
 
@@ -214,12 +215,12 @@ internal sealed unsafe partial class PvpFeature
 
                     if (!uint.TryParse(actionText, out var manualAction) || manualAction == 0) Notice("请输入有效的动作 ID。");
                     else if (!targetValid) Notice("目标 ID 无效；可填写 0 或使用当前选中目标。");
-                    else if (SendExperimentalPacket(manualAction, manualTarget, null, out var sentState))
+                    else
                     {
-                        edited = true;
-                        Notice("测试包已发出（仅代表已交给网络层，不代表服务器接受）。");
+                        var attempt = SendExperimentalPacket(manualAction, manualTarget, null);
+                        edited |= attempt.Invoked;
+                        Notice(AttemptText(attempt));
                     }
-                    else Notice(StateText(sentState) + (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
                 }
                 Hint("也可使用 /ktb pvp packet <动作ID> [目标ID|self]。");
             }
@@ -268,7 +269,8 @@ internal sealed unsafe partial class PvpFeature
         if (z.Enabled)
         {
             Toggle("所有区域都抓取（关闭则只抓取区域 1359）", ref z.AllTerritories);
-            Hint("只观察，不拦截或修改包。每行依次记录时间、区域、opcode、参数字段和原始包前 32 至 64 字节十六进制（含包头与部分负载）。上限 200000 个包。");
+            Hint($"只观察，不拦截或修改包。每行记录时间、区域、opcode、参数和出站包前 {PvpPacketRules.ZoneHeaderBytes} 至 {PvpPacketRules.ZoneDumpBytes} 字节的十六进制数据，最多记录 {MaximumZoneCapturePackets} 个包。");
+            Hint("日志可能包含包头以外的部分数据，请勿公开分享。");
             if (Plugin.ClientState.TerritoryType != 1359 && !z.AllTerritories)
                 Hint("当前区域不在抓取范围；开启「所有区域都抓取」可在当前区域记录。");
             var log = experimentalZoneLog.Snapshot();

@@ -284,38 +284,151 @@ public sealed class PvpExperimentalTests
     public void PacketSequencerAdvancesMonotonicallyAcrossStaleGameStateAndWrapAround()
     {
         var sequencer = new PvpPacketSequencer();
-        Assert.AreEqual((ushort)11, sequencer.Next(10));
-        Assert.AreEqual((ushort)12, sequencer.Next(10));
-        Assert.AreEqual((ushort)13, sequencer.Next(12));
-        Assert.AreEqual((ushort)21, sequencer.Next(20));
+        ushort Attempt(ushort lastUsed) => sequencer.Dispatch(lastUsed, value => value, _ => { }).Sequence;
+        Assert.AreEqual((ushort)11, Attempt(10));
+        Assert.AreEqual((ushort)12, Attempt(10));
+        Assert.AreEqual((ushort)13, Attempt(12));
+        Assert.AreEqual((ushort)21, Attempt(20));
         sequencer.Reset();
-        Assert.AreEqual((ushort)0, sequencer.Next(65535));
-        Assert.AreEqual((ushort)1, sequencer.Next(65535));
-        Assert.AreEqual((ushort)2, sequencer.Next(0));
+        Assert.AreEqual((ushort)0, Attempt(65535));
+        Assert.AreEqual((ushort)1, Attempt(65535));
+        Assert.AreEqual((ushort)2, Attempt(0));
     }
 
     [TestMethod]
-    public void PacketSubmitGateEnforcesAnimationLockAndPerActionInFlightDedup()
+    public void PreparationFailureAllowsFallbackButAnInvokedSenderMayHaveDelivered()
+    {
+        var sequencer = new PvpPacketSequencer();
+        var gate = new PvpPacketSubmitGate();
+        var move = new PvpIntent(29711, PvpTestData.Actor(1), "test").Snapshot(1000);
+        var sends = 0;
+        var failed = sequencer.Dispatch<ushort>(10, _ => throw new InvalidOperationException(), _ => sends++);
+        Assert.IsInstanceOfType<InvalidOperationException>(failed.Error);
+        Assert.AreEqual(PvpPacketState.NetworkUnready, failed.State);
+        Assert.IsFalse(failed.Invoked);
+        Assert.IsFalse(gate.TrackAttempt(failed, move));
+        Assert.AreEqual(0, sends);
+
+        var uncertain = sequencer.Dispatch(10, value => value, _ =>
+        {
+            sends++;
+            throw new IOException();
+        });
+        Assert.IsInstanceOfType<IOException>(uncertain.Error);
+        Assert.AreEqual((ushort)11, uncertain.Sequence);
+        Assert.IsTrue(gate.TrackAttempt(uncertain, move));
+        Assert.IsTrue(gate.IsActionInFlight(move.Action, 1000));
+        Assert.IsFalse(gate.IsAnimationLocked(1000));
+        Assert.AreEqual(1, sends);
+
+        var silent = sequencer.Dispatch(10, value => value, _ => sends++);
+        Assert.IsNull(silent.Error);
+        Assert.AreEqual((ushort)12, silent.Sequence);
+        Assert.AreEqual(PvpPacketState.Unconfirmed, silent.State);
+        Assert.AreEqual(2, sends);
+    }
+
+    [TestMethod]
+    public void OnlyUnconfirmedCallsReserveTheActionWithoutAssumingAcceptance()
     {
         var gate = new PvpPacketSubmitGate();
+        var move = new PvpIntent(29711, PvpTestData.Actor(1), "test").Snapshot(1000);
+        foreach (var state in Enum.GetValues<PvpPacketState>())
+        {
+            if (state == PvpPacketState.Unconfirmed) continue;
+            Assert.IsFalse(gate.TrackAttempt(new(state, 10), move));
+            Assert.IsFalse(gate.HasPending);
+            Assert.IsFalse(gate.IsAnimationLocked(1000));
+        }
+        Assert.IsTrue(gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 10), move));
         Assert.IsFalse(gate.IsAnimationLocked(1000));
-        Assert.IsFalse(gate.IsActionInFlight(29415, 1000));
+        Assert.IsTrue(gate.IsActionInFlight(29711, 1999));
+        Assert.IsFalse(gate.IsActionInFlight(29402, 1100));
+        Assert.IsFalse(gate.IsActionInFlight(29711, 2000));
+        Assert.IsFalse(gate.TryConfirm(new(1, 1, 29711, 2000, SourceSequence: 10), out _));
+        gate.Expire(2000);
+        Assert.IsFalse(gate.HasPending);
+        Assert.AreEqual(0L, gate.AnimationLockUntil);
+    }
 
-        gate.RecordSubmitted(29415, 1000);
+    [TestMethod]
+    public void ADelayedEffectCannotAcknowledgeARetryOfTheSameAction()
+    {
+        var gate = new PvpPacketSubmitGate();
+        var move = new PvpIntent(29711, PvpTestData.Actor(1), "test");
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 41), move.Snapshot(1000));
+        gate.Expire(2000);
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 42), move.Snapshot(2000));
+        var late = new PvpEvent(1, 1, 29711, 2100, Sequence: 42, SourceSequence: 41);
+        Assert.IsFalse(gate.TryConfirm(late, out _));
+        Assert.IsFalse(gate.TryConfirm(late with { SourceSequence = null }, out _));
+        Assert.IsFalse(gate.TryConfirm(late with { SourceSequence = 42, Time = 1999 }, out _));
+        Assert.IsFalse(gate.TryConfirm(late with { SourceSequence = 42, Primary = false }, out _));
+        Assert.IsFalse(gate.TryConfirm(late with { SourceSequence = 42, Action = 29054 }, out _));
+        Assert.IsFalse(gate.IsAnimationLocked(2100));
+        Assert.IsTrue(gate.IsActionInFlight(29711, 2600));
+        Assert.IsTrue(gate.IsActionInFlight(29711, 2999));
+        Assert.IsFalse(gate.IsActionInFlight(29711, 3000));
+    }
+
+    [TestMethod]
+    public void CorrectSourceSequenceConfirmsOnceAndPreservesTheOriginalTarget()
+    {
+        var gate = new PvpPacketSubmitGate();
+        var target = PvpTestData.Actor(2);
+        var move = new PvpIntent(29415, target, "test", Limit: true);
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 0), move.Snapshot(1000));
+        target.Id = 7;
+        var hit = new PvpEvent(1, 2, 29415, 1100, Sequence: 999, SourceSequence: 0);
+        Assert.IsFalse(gate.TryConfirm(hit with { SourceSequence = null }, out _));
+        Assert.IsTrue(gate.TryConfirm(hit, out var confirmed));
+        Assert.AreEqual(2u, confirmed.Target);
+        Assert.IsTrue(confirmed.Limit);
+        Assert.IsFalse(gate.HasPending);
+        Assert.IsFalse(gate.TryConfirm(hit, out _));
         Assert.IsTrue(gate.IsAnimationLocked(1599));
         Assert.IsFalse(gate.IsAnimationLocked(1600));
-        Assert.IsTrue(gate.IsActionInFlight(29415, 1999));
-        Assert.IsFalse(gate.IsActionInFlight(29402, 1100));
-        Assert.IsFalse(gate.IsActionInFlight(29415, 2000));
 
-        gate.RecordSubmitted(29054, 3000);
-        Assert.IsTrue(gate.IsActionInFlight(29054, 3100));
-        gate.ConfirmAction(29054);
-        Assert.IsFalse(gate.IsActionInFlight(29054, 3100));
-        Assert.IsTrue(gate.IsAnimationLocked(3100));
-
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 1), move.Snapshot(1800));
         gate.Reset();
-        Assert.IsFalse(gate.IsAnimationLocked(3100));
-        Assert.IsFalse(gate.IsActionInFlight(29054, 3100));
+        Assert.AreEqual(0L, gate.AnimationLockUntil);
+        Assert.IsFalse(gate.HasPending);
+        Assert.IsFalse(gate.TryConfirm(hit with { SourceSequence = 1, Time = 1900 }, out _));
+    }
+
+    [TestMethod]
+    public void LimitConfirmationSurvivesNormalExpiryAndCannotShortenANewerLock()
+    {
+        var gate = new PvpPacketSubmitGate();
+        var target = PvpTestData.Actor(2);
+        var lb = new PvpIntent(29415, target, "test", Limit: true);
+        var other = new PvpIntent(29711, PvpTestData.Actor(1), "test");
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 80), lb.Snapshot(1000));
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 81), other.Snapshot(1200));
+        gate.Expire(2200);
+        Assert.IsTrue(gate.IsLimitInFlight(2200));
+        Assert.IsFalse(gate.IsActionInFlight(29711, 2200));
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 82), other.Snapshot(2250));
+        Assert.IsTrue(gate.TryConfirm(new(1, 1, 29711, 2300, SourceSequence: 82), out _));
+        Assert.IsTrue(gate.TryConfirm(new(1, 2, 29415, 2430, SourceSequence: 80), out _));
+        Assert.IsFalse(gate.IsLimitInFlight(2430));
+        Assert.AreEqual(2850L, gate.AnimationLockUntil);
+        gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 83), lb.Snapshot(3000));
+        Assert.IsTrue(gate.IsLimitInFlight(5499));
+        gate.Expire(5500);
+        Assert.IsFalse(gate.HasPending);
+        Assert.IsFalse(gate.IsLimitInFlight(5500));
+    }
+
+    [TestMethod]
+    public void ZoneLogDisclosureMatchesTheCaptureRangeAndPayload()
+    {
+        using var stream = typeof(PvpExperimentalTests).Assembly.GetManifestResourceStream("KeitaToolbox.CoreChecks.README.md");
+        Assert.IsNotNull(stream);
+        using var reader = new StreamReader(stream);
+        var disclosure = reader.ReadToEnd().Split('\n').Single(line => line.Contains("PvP/PacketLogs"));
+        StringAssert.Contains(disclosure, $"{PvpPacketRules.ZoneHeaderBytes}–{PvpPacketRules.ZoneDumpBytes} bytes");
+        StringAssert.Contains(disclosure, "payload");
+        StringAssert.Contains(disclosure, "private");
     }
 }

@@ -120,7 +120,9 @@ internal sealed partial class PvpCombat
     internal PvpUnit? Selected;
     private readonly PvpNinjaDelay ninjaDelay = new();
     private readonly Dictionary<uint, long> reacted = [];
-    private long defensiveAt, smiteUntil, lastZantetsuken, chainRequestAt, lastSmite;
+    private const int SmiteWindowMs = 500;
+    private long defensiveAt;
+    private long? smiteFrom, lastZantetsuken, chainRequestAt, lastSmite;
     private uint chainTarget, shieldSource;
     private bool shieldUsed;
 
@@ -139,7 +141,8 @@ internal sealed partial class PvpCombat
         Threats.Reset();
         ninjaDelay.Clear();
         reacted.Clear();
-        defensiveAt = smiteUntil = AliveSince = lastZantetsuken = chainRequestAt = lastSmite = 0;
+        defensiveAt = AliveSince = 0;
+        smiteFrom = lastZantetsuken = chainRequestAt = lastSmite = null;
         shieldUsed = false;
         PreviousAction = chainTarget = shieldSource = 0;
     }
@@ -160,34 +163,36 @@ internal sealed partial class PvpCombat
         if (hit.Action == 43248)
         {
             lastSmite = hit.Time;
-            smiteUntil = 0;
+            smiteFrom = null;
             return;
         }
         if (hit.Action != 29537 || Self.Job != 34 || !Settings.Finish.ChainSmite ||
-            lastZantetsuken != 0 && hit.Time - lastZantetsuken < 2000) return;
+            hit.Time - lastZantetsuken < 2000) return;
         lastZantetsuken = hit.Time;
-        var ourCast = chainRequestAt > 0 && hit.Time - chainRequestAt is >= 0 and <= 2500;
-        if (ourCast && lastSmite >= chainRequestAt || Now - hit.Time >= 500) return;
+        var ourCast = hit.Time - chainRequestAt is >= 0 and <= PvpLimitBreak.ConfirmationMs;
+        if (ourCast && lastSmite >= chainRequestAt || Now - hit.Time >= SmiteWindowMs) return;
         if (!ourCast) chainTarget = hit.Target;
-        smiteUntil = hit.Time + 500;
+        smiteFrom = ourCast ? Math.Max(smiteFrom ?? 0, hit.Time) : hit.Time;
     }
 
-    internal void Committed(PvpIntent move)
+    internal void Committed(PvpIntent move) => Committed(move.Snapshot(Now), Now);
+
+    internal void Committed(PvpActionSnapshot move, long readyAt)
     {
         PreviousAction = move.Action;
-        if (move.Action is not (29400 or 29227) || move.Target.Id == Self.Id)
+        if (move.Action is not (29400 or 29227) || move.Target == Self.Id)
             Threats.Confirm(move.Action);
         if (move.Action == 29537 && Settings.Finish.ChainSmite)
         {
-            chainRequestAt = Now;
-            chainTarget = move.Target.Id;
-            smiteUntil = Now + 500;
+            chainRequestAt = move.Time;
+            chainTarget = move.Target;
+            smiteFrom = lastSmite >= move.Time ? null : Math.Max(move.Time, readyAt);
         }
-        if (move.Action == 43248) { smiteUntil = 0; lastSmite = Now; }
+        if (move.Action == 43248) { smiteFrom = null; lastSmite = move.Time; }
         if (move.Action is 29515 or 29516) ninjaDelay.Clear();
-        if (move.Defense) defensiveAt = Now + Settings.Rotation.DefenceInterval;
+        if (move.Defense) defensiveAt = move.Time + Settings.Rotation.DefenceInterval;
         if (move.Reason == "崩破护盾") shieldUsed = true;
-        if (move.Reason == "减益反制") reacted[move.Target.Id] = Now + Settings.Survival.Reapply * 1000L;
+        if (move.Reason == "减益反制") reacted[move.Target] = move.Time + Settings.Survival.Reapply * 1000L;
     }
 
     internal PvpUnit? SelectTarget()
@@ -325,7 +330,7 @@ internal sealed partial class PvpCombat
         WaitingForNinja = false;
         var f = Settings.Finish;
         if (ActionLocked) return null;
-        if (Self.Job == 34 && f.ChainSmite && Now < smiteUntil &&
+        if (Self.Job == 34 && f.ChainSmite && smiteFrom is { } start && Now - start is >= 0 and < SmiteWindowMs &&
             Units.TryGetValue(chainTarget, out var chained) && chained.Available &&
             chained.Enemy && !chained.Immune && chained.Distance <= 10 &&
             Check(new(43248, chained, "斩铁剑追击")) is { } follow) return follow;

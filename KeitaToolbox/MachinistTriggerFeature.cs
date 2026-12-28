@@ -41,7 +41,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
     internal bool AwaitingHit => pending != null;
     internal bool OwnsTarget => Plugin.Config.MachinistTrigger.AutoTarget &&
         (Busy || followTarget != 0 && Environment.TickCount64 <= followUntil);
-    internal Func<MchSkill, uint, bool>? SubmitAction { get; set; }
+    internal Func<MchSkill, uint, PvpActionResult>? SubmitAction { get; set; }
 
     internal void ObserveEffect(uint action, uint target, long time)
     {
@@ -315,18 +315,23 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
             return;
         }
 
-        var accepted = SubmitAction?.Invoke(next, target.EntityId) ??
-            manager->UseAction(ActionType.Action, (uint)next, targetId);
+        var result = SubmitAction?.Invoke(next, target.EntityId) ??
+            (manager->UseAction(ActionType.Action, (uint)next, targetId) ? PvpActionResult.Accepted : PvpActionResult.Rejected);
         retryAt = now + 100;
-        if (accepted)
+        if (result != PvpActionResult.Rejected)
         {
             pending = new(target.EntityId, next, now, decision.Snapshot.Hp, decision.Snapshot.ShieldPercent, timing.Estimate(next));
             reservation = default;
             followTarget = next == MchSkill.Analysis || decision.Plan.Count > 1 ? target.EntityId : 0;
             followUntil = now + decision.Plan.HitMs + 450;
         }
-        statusText = accepted ? $"已提交{SkillName(next)}" : "技能未受理，等待复核";
-        Record(settings, decision, accepted);
+        statusText = result switch
+        {
+            PvpActionResult.Accepted => $"已提交{SkillName(next)}",
+            PvpActionResult.Pending => $"等待{SkillName(next)}生效",
+            _ => "技能未受理，等待复核",
+        };
+        Record(settings, decision, result);
     }
 
     private void Prune(long now)

@@ -153,7 +153,8 @@ internal sealed unsafe partial class PvpFeature
         var id = intent.Action;
         if (!manualAim && IsExperimentalPacketActionInFlight(id, combat.Now)) return false;
         var shape = Shape(id);
-        if (submittedLb is { } sent && (shape.Limit || intent.Limit || id == sent.Action)) return false;
+        if (id == submittedLb?.Action || (shape.Limit || intent.Limit) &&
+            (submittedLb != null || experimentalPacketGate.IsLimitInFlight(combat.Now))) return false;
         if (PvpRotation.RequiresSwap(id) && Adjusted(PvpRotation.Button(id)) != id) return false;
         if (id == 29054 && combat.Self.Guard || id == 29057 && combat.Self.Has(1342)) return false;
         if (intent.Reason == "职业循环" && Plugin.Data.GetExcelSheet<SheetAction>().TryGetRow(id, out var row) &&
@@ -193,7 +194,8 @@ internal sealed unsafe partial class PvpFeature
         if (manager == null) return;
         adjusted.Clear();
         combat.Combo = manager->Combo.Timer > 0 ? manager->Combo.Action : 0;
-        combat.InLimitBreak = submittedLb != null || combat.Now - lastActionAt < 1000 &&
+        combat.InLimitBreak = submittedLb != null || experimentalPacketGate.IsLimitInFlight(combat.Now) ||
+            combat.Now - lastActionAt < 1000 &&
             lastAction is 29537 or 29515 or 29516 or 29485 or 29497 or 39190 or 29553;
         var cfg = Config;
         var teach = cfg.Rotation.Mode == PvpRunMode.Teach;
@@ -303,16 +305,16 @@ internal sealed unsafe partial class PvpFeature
         ownedTarget = target.Id;
     }
 
-    private bool SubmitMachinist(MchSkill skill, uint victim)
+    private PvpActionResult SubmitMachinist(MchSkill skill, uint victim)
     {
         if (job != 31 || !Config.Finish.UseInMachinistPlan(skill, Plugin.Config.MachinistTrigger, training) ||
-            !combat.Units.TryGetValue(victim, out var target) || !target.Available || !target.Enemy) return false;
+            !combat.Units.TryGetValue(victim, out var target) || !target.Available || !target.Enemy) return PvpActionResult.Rejected;
         var self = skill == MchSkill.Analysis;
         return Submit(new((uint)skill, self ? combat.Self : target, "机工连招",
             Limit: skill == MchSkill.Marksman && !training, Hits: self ? 0 : 1));
     }
 
-    private bool Submit(PvpIntent move, uint? requestId = null)
+    private PvpActionResult Submit(PvpIntent move, uint? requestId = null)
     {
         var manager = ActionManager.Instance();
         if (manager == null || !actionable || matchEnded || Config.Rotation.Mode == PvpRunMode.Teach ||
@@ -323,7 +325,7 @@ internal sealed unsafe partial class PvpFeature
                 Plugin.Targets.Target?.EntityId == combat.Enemies[0].Id &&
                 (move.Target.Id == character || move.Target.Id == combat.Enemies[0].Id)) ||
             !CanUse(move) || !HostReady(move) || manager->AnimationLock > 0 || IsExperimentalPacketLocked(combat.Now) ||
-            manager->ActionQueued || manager->AreaTargetingActionId != 0) return false;
+            manager->ActionQueued || manager->AreaTargetingActionId != 0) return PvpActionResult.Rejected;
         if (move.Select && move.Target.Enemy)
         {
             var old = Plugin.Targets.Target?.EntityId ?? 0;
@@ -342,20 +344,24 @@ internal sealed unsafe partial class PvpFeature
             manager->AutoFaceTargetPosition(&position, move.Target.Id);
         }
         var id = shape.Hostile || shape.Friendly ? move.Target.Id : character;
-        bool accepted;
+        var snapshot = move.Snapshot(combat.Now, shape.Limit);
+        PvpActionResult result;
         submitting = true;
         try
         {
-            accepted = TrySendExperimentalAutomated(move.Action, id, move.Point, combat.Now, out var packetSent) ? packetSent :
-                move.Point is { } point
+            if (AwaitExperimentalEffect(snapshot, id, move.Point)) result = PvpActionResult.Pending;
+            else
+            {
+                var accepted = move.Point is { } point
                     ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
                     : manager->UseAction(ActionType.Action, move.Action, id);
+                result = accepted ? PvpActionResult.Accepted : PvpActionResult.Rejected;
+            }
         }
         finally { submitting = false; }
-        ObserveAcceptedAction(accepted, move.Action, ActionType.Action, combat.Now);
-        nextAction = combat.Now + (accepted ? 150 : 80);
-        if (move.Mirror) MirrorResult(accepted);
-        if (!accepted)
+        nextAction = combat.Now + (result == PvpActionResult.Rejected ? 80 : 150);
+        if (move.Mirror) MirrorResult(result != PvpActionResult.Rejected);
+        if (result == PvpActionResult.Rejected)
         {
             if (combat.Now >= lastDenial + 2000)
             {
@@ -364,23 +370,38 @@ internal sealed unsafe partial class PvpFeature
                 runLog.Record(PvpLevel.Warning, move.Reason, $"{Name(move.Action)} ({move.Action}) 未受理");
                 if (Config.Log) Plugin.Log.Debug("PvP action {ActionId} rejected ({Reason}).", move.Action, move.Reason);
             }
-            return false;
+            return result;
         }
-        if (move.Action == 29054) guardUntil = combat.Now + 1000;
+        // Consume one-shot requests once, even if delivery is still unknown.
         if (requestId.HasValue) requests.Complete(requestId.Value);
         if (requests.Active) requests.Complete(move.Action);
         if (move.Action == pendingArea) pendingArea = 0;
-        if (!training && (shape.Limit || move.Limit))
-            submittedLb = (combat.Now, move.Action, move.Target.Id, Math.Max(move.Hits, move.Target.Enemy ? 1 : 0), gauge);
-        combat.Committed(move);
+        if (result == PvpActionResult.Pending)
+        {
+            detail = $"尚未确认生效 · {Name(move.Action)}";
+            runLog.Record(PvpLevel.Debug, move.Reason, $"{Name(move.Action)} ({move.Action}) 等待生效");
+        }
+        else RecordAcceptedAction(snapshot, combat.Now);
+        return result;
+    }
+
+    private void RecordAcceptedAction(PvpActionSnapshot move, long readyAt)
+    {
+        ObserveAcceptedAction(true, move.Action, ActionType.Action, combat.Now);
+        if (move.Action == 29054) guardUntil = move.Time + 1000;
+        if (!training && move.Limit)
+            submittedLb = (move.Time, move.Action, move.Target, move.Hits, gauge);
+        combat.Committed(move, readyAt);
         detail = $"已提交 {Name(move.Action)} · {move.Reason}";
         runLog.Record(PvpLevel.Debug, move.Reason, $"{Name(move.Action)} ({move.Action}) 已提交");
-        lastActionAt = combat.Now;
-        lastAction = move.Action;
+        if (move.Time >= lastActionAt)
+        {
+            lastActionAt = move.Time;
+            lastAction = move.Action;
+        }
         history.Enqueue((combat.Now, move.Action, move.Reason));
         while (history.Count > 32) history.Dequeue();
         if (Config.Log) Plugin.Log.Information("PvP request accepted: {ActionId} ({Reason}).", move.Action, move.Reason);
-        return true;
     }
 
     private void RestoreTarget()
@@ -401,7 +422,7 @@ internal sealed unsafe partial class PvpFeature
         gaugeTimer.Observe(combat.Now, job, gauge, valid);
         if (submittedLb is { } sent)
         {
-            if (combat.Now - sent.Time > 2500)
+            if (combat.Now - sent.Time > PvpLimitBreak.ConfirmationMs)
             {
                 runLog.Record(PvpLevel.Warning, "极限技", $"{Name(sent.Action)} 未确认生效，未计入统计");
                 submittedLb = null;
@@ -451,7 +472,7 @@ internal sealed unsafe partial class PvpFeature
         submittedLb = null;
         gauge = 0;
         gaugeTimer.Clear();
-        ResetExperimentalPacketState();
+        experimentalPacketGate.Reset();
         detail = "";
     }
 }

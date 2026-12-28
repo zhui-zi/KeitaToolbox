@@ -90,15 +90,6 @@ internal sealed unsafe partial class PvpFeature
         SetExperimentalZoneCaptureEnabled(false, now);
     }
 
-    private void ResetExperimentalPacketState()
-    {
-        experimentalPacketSequencer.Reset();
-        experimentalPacketGate.Reset();
-    }
-
-    private void ConfirmExperimentalPacketAction(uint actionId) =>
-        experimentalPacketGate.ConfirmAction(actionId);
-
     private bool IsExperimentalPacketLocked(long now) =>
         experimentalPacketGate.IsAnimationLocked(now);
 
@@ -115,7 +106,6 @@ internal sealed unsafe partial class PvpFeature
             Plugin.Log.Warning(zoneError, "Zone observation could not detach.");
         if (!experimentalZoneHookFailed) DisposeExperimentalHook(experimentalZoneHook);
         experimentalPacketHistory.Reset();
-        ResetExperimentalPacketState();
     }
 
     private void EnsureExperimentalZoneCapture()
@@ -223,36 +213,35 @@ internal sealed unsafe partial class PvpFeature
         catch (Exception) { return false; }
     }
 
-    private bool TryExperimentalOpcodes(bool location, out int opcode)
+    private static int ExperimentalOpcode(bool location)
     {
-        opcode = 0;
-        try
-        {
-            opcode = location ? UpstreamOpcode.UseActionLocationOpcode : UpstreamOpcode.UseActionOpcode;
-            return opcode > 0;
-        }
-        catch (Exception) { return false; }
+        try { return location ? UpstreamOpcode.UseActionLocationOpcode : UpstreamOpcode.UseActionOpcode; }
+        catch (Exception) { return 0; }
     }
 
-    private PvpPacketState EvaluateExperimentalPacket(uint actionId, bool location, bool checkAction = true)
+    private PvpPacketState EvaluateExperimentalPacket(uint actionId, bool location, out int opcode, bool checkAction = true)
     {
         var cfg = Config.Experimental.Packet;
+        opcode = 0;
         if (ExperimentalBlocked) return PvpPacketState.Disabled;
         if (cfg.Enabled && !PvpPacketRules.IsSafeLength(cfg.PacketLengthOverride)) return PvpPacketState.InvalidLength;
-        TryExperimentalOpcodes(location, out var opcode);
+        opcode = ExperimentalOpcode(location);
         return PvpPacketRules.Evaluate(cfg.Enabled, ExperimentalInGame(), !checkAction || ExperimentalActionValid(actionId),
             checkAction && cfg.Blacklist.Contains(actionId), opcode, ExperimentalNetworkReady());
     }
 
-    private bool SendExperimentalPacket(uint actionId, ulong targetId, Vector3? location, out PvpPacketState state)
+    private PvpPacketAttempt SendExperimentalPacket(uint actionId, ulong targetId, Vector3? location)
     {
         var cfg = Config.Experimental.Packet;
         var isLocation = location.HasValue;
-        state = EvaluateExperimentalPacket(actionId, isLocation);
-        if (state != PvpPacketState.Ready) return false;
+        var state = EvaluateExperimentalPacket(actionId, isLocation, out var opcode);
+        if (state != PvpPacketState.Ready) return new(state);
+        var attempt = new PvpPacketAttempt(PvpPacketState.NetworkUnready);
         try
         {
-            TryExperimentalOpcodes(isLocation, out var opcode);
+            var manager = ActionManager.Instance();
+            if (manager == null) return attempt;
+            var sender = GamePacketManager.Instance();
             var player = Plugin.ObjectTable.LocalPlayer!;
             var normalizedTarget = targetId == 0 ? PvpPacketRules.NoTargetId : targetId;
             Vector3? targetPosition = null;
@@ -260,42 +249,38 @@ internal sealed unsafe partial class PvpFeature
                 Plugin.ObjectTable.SearchById(normalizedTarget) is { } target) targetPosition = target.Position;
             var rotation = PvpPacketRules.ResolveRotation(player.Position, player.Rotation, normalizedTarget,
                 isLocation ? location : targetPosition, isLocation);
-            var manager = ActionManager.Instance();
-            var sequence = experimentalPacketSequencer.Next(manager == null ? (ushort)0 : manager->LastUsedActionSequence);
-            var packet = new ExperimentalPacketBuffer();
-            byte* ptr = packet.Data;
-            var span = new Span<byte>(ptr, (int)PvpPacketRules.MaximumLengthOverride);
-            PvpPacketRules.BuildActionPacket(span, opcode, actionId, normalizedTarget, rotation, isLocation,
-                location ?? default, sequence, cfg.PacketLengthOverride);
-            var sample = PvpPacketRules.ParseSample(span, isLocation, opcode);
-            GamePacketManager.Instance().SendPackt(packet);
-            if (manager != null) manager->LastUsedActionSequence = sequence;
-            experimentalPacketHistory.RecordSynthetic(sample);
-            cfg.LastActionId = actionId;
-            cfg.LastTargetId = normalizedTarget;
-            experimentalPacketError = "";
-            return true;
+            PvpPacketSample sample = default;
+            ExperimentalPacketBuffer Prepare(ushort sequence)
+            {
+                var packet = new ExperimentalPacketBuffer();
+                byte* ptr = packet.Data;
+                var span = new Span<byte>(ptr, (int)PvpPacketRules.MaximumLengthOverride);
+                PvpPacketRules.BuildActionPacket(span, opcode, actionId, normalizedTarget, rotation, isLocation,
+                    location ?? default, sequence, cfg.PacketLengthOverride);
+                sample = PvpPacketRules.ParseSample(span, isLocation, opcode);
+                return packet;
+            }
+
+            attempt = experimentalPacketSequencer.Dispatch(manager->LastUsedActionSequence, Prepare, sender.SendPackt);
+            if (attempt.Error == null)
+            {
+                experimentalPacketHistory.RecordSynthetic(sample);
+                cfg.LastActionId = actionId;
+                cfg.LastTargetId = normalizedTarget;
+            }
         }
-        catch (Exception ex)
-        {
-            experimentalPacketError = ex.GetType().Name;
-            state = PvpPacketState.NetworkUnready;
-            Plugin.Log.Warning(ex, "PvP forged action packet failed; the action was not considered submitted.");
-            return false;
-        }
+        catch (Exception ex) { attempt = attempt with { Error = ex }; }
+        experimentalPacketError = attempt.Error?.GetType().Name ?? "";
+        if (attempt.Error != null) Plugin.Log.Warning(attempt.Error, "PvP packet error at stage {State}.", attempt.State);
+        return attempt;
     }
 
-    private bool TrySendExperimentalAutomated(uint actionId, ulong targetId, Vector3? location, long now, out bool sent)
+    private bool AwaitExperimentalEffect(PvpActionSnapshot move, ulong targetId, Vector3? location)
     {
-        sent = false;
         var cfg = Config.Experimental.Packet;
-        if (!cfg.Enabled || !cfg.UseForAutomation || ExperimentalBlocked) return false;
-        if (experimentalPacketGate.IsAnimationLocked(now) || experimentalPacketGate.IsActionInFlight(actionId, now))
-            return true;
-        if (!SendExperimentalPacket(actionId, targetId, location, out _)) return false;
-        experimentalPacketGate.RecordSubmitted(actionId, now);
-        sent = true;
-        return true;
+        if (!cfg.Enabled || !cfg.UseForAutomation || ExperimentalBlocked || events is not { IsEnabled: true }) return false;
+        var attempt = SendExperimentalPacket(move.Action, targetId, location);
+        return experimentalPacketGate.TrackAttempt(attempt, move);
     }
 
     private void HandleExperimentalPacketCommand(string[] words)
@@ -321,26 +306,27 @@ internal sealed unsafe partial class PvpFeature
             else { targetId = PvpPacketRules.NoTargetId; noCurrent = true; }
         }
         else { Print("目标须为数字 ID 或 self。"); return; }
-        if (!SendExperimentalPacket(actionId, targetId, null, out var state))
-        {
-            Print(StateText(state) + (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
-            return;
-        }
+        var attempt = SendExperimentalPacket(actionId, targetId, null);
+        Print(AttemptText(attempt));
+        if (!attempt.Invoked) return;
         Plugin.Config.Save();
-        Print("测试包已发出（仅代表已交给网络层，不代表服务器接受）。");
-        if (noCurrent) Print("当前没有选中目标，本次按无目标发出；需要指定自身时加 self。");
+        if (noCurrent) Print("当前没有选中目标，本次未指定目标；需要指定自身时加 self。");
     }
+
+    private static string AttemptText(PvpPacketAttempt attempt) =>
+        StateText(attempt.State) + (attempt.Error is { } error ? $"（{error.GetType().Name}）" : "");
 
     private static string StateText(PvpPacketState state) => state switch
     {
         PvpPacketState.Ready => "可发包",
         PvpPacketState.InvalidLength => "长度设置过小或超出上限，已阻止发送",
         PvpPacketState.InvalidAction => "动作 ID 无效或不是 PvP 技能",
-        PvpPacketState.Blacklisted => "该技能在发包黑名单中，已回退游戏原生释放链路",
+        PvpPacketState.Blacklisted => "该技能在发包黑名单中，自动化时使用原生释放",
         PvpPacketState.Disabled => "发包模块未启用或已暂停",
         PvpPacketState.NotInGame => "未进入可用区域（未登录、切图或区域未加载）",
-        PvpPacketState.OpcodeMissing => "UseAction opcode 未扫描到，发包会被静默丢弃",
-        PvpPacketState.NetworkUnready => "网络模块未初始化或发包失败",
+        PvpPacketState.OpcodeMissing => "动作包编号不可用，未调用发包接口",
+        PvpPacketState.NetworkUnready => "发包准备失败，未调用发包接口",
+        PvpPacketState.Unconfirmed => "已调用发包接口，发送结果和技能生效情况尚未确认。",
         _ => "未知状态",
     };
 }

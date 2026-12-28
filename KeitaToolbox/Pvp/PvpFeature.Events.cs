@@ -35,7 +35,8 @@ internal sealed unsafe partial class PvpFeature
                 var target = header->AnimationTargetId.ObjectId;
                 if (target is 0 or 0xE0000000 && targetIds != null && header->NumTargets != 0) target = targetIds[0].ObjectId;
                 Vector3? point = targetPos != null && float.IsFinite(targetPos->LengthSquared()) ? *targetPos : null;
-                incoming.Enqueue(new(casterEntityId, target, action, now, point, Sequence: header->GlobalSequence));
+                incoming.Enqueue(new(casterEntityId, target, action, now, point, Sequence: header->GlobalSequence,
+                    SourceSequence: header->SourceSequence));
                 if (targetIds != null && effects != null && casterEntityId != character)
                 {
                     for (var i = 0; i < header->NumTargets; i++)
@@ -103,9 +104,12 @@ internal sealed unsafe partial class PvpFeature
         var cfg = Config;
         var s = cfg.Survival;
         var sync = cfg.Assist;
-        if (!inPvp || !(s.Guard || s.Recuperate || s.Purify || s.Guardian || sync.Sync || MachinistActive ||
+        var watchPackets = (inPvp || training) && (experimentalPacketGate.HasPending ||
+            NeedCombat && cfg.Experimental.Packet is { Enabled: true, UseForAutomation: true });
+        var watchCombat = inPvp && (s.Guard || s.Recuperate || s.Purify || s.Guardian || sync.Sync || MachinistActive ||
             cfg.Display.Monitor || cfg.Display.Dancer || cfg.Limit.Enabled || cfg.Finish.Active || sync.Aoe ||
-            combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline))
+            combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline);
+        if (!watchCombat && !watchPackets)
         {
             if (events is { IsEnabled: true } || !incoming.IsEmpty || castSeen.Count != 0 || mirrors.Count != 0) ResetEvents();
             return;
@@ -118,7 +122,7 @@ internal sealed unsafe partial class PvpFeature
             mirrorAttempts = 0;
         }
 
-        if (s.Guard || s.Purify || s.Recuperate)
+        if (watchCombat && (s.Guard || s.Purify || s.Recuperate))
         {
             foreach (var e in combat.Enemies)
             {
@@ -137,20 +141,22 @@ internal sealed unsafe partial class PvpFeature
             if (hit.Caster == character)
             {
                 if (!hit.Primary) continue;
+                var matched = experimentalPacketGate.TryConfirm(hit, out var confirmed);
+                if (matched) RecordAcceptedAction(confirmed, experimentalPacketGate.AnimationLockUntil);
+                else if (!watchCombat || experimentalPacketGate.IsActionInFlight(hit.Action, hit.Time)) continue;
                 if (MachinistActive) machinist?.ObserveEffect(hit.Action, hit.Target, hit.Time);
-                ConfirmExperimentalPacketAction(hit.Action);
                 ConfirmLimit(hit.Action);
                 if (Shape(hit.Action).Id == 0) continue;
                 runLog.Record(PvpLevel.Trace, "战斗", $"{Name(hit.Action)} ({hit.Action}) 已生效");
                 combat.ObserveOwn(hit);
-                if (cfg.Rotation.ShowTimeline && (lastAction != hit.Action || hit.Time - lastActionAt > 1000))
+                if (!matched && cfg.Rotation.ShowTimeline && (lastAction != hit.Action || hit.Time - lastActionAt > 1000))
                 {
                     history.Enqueue((hit.Time, hit.Action, "已生效"));
                     while (history.Count > 12) history.Dequeue();
                 }
                 continue;
             }
-            if (!combat.Units.TryGetValue(hit.Caster, out var actor) || !actor.Player) continue;
+            if (!watchCombat || !combat.Units.TryGetValue(hit.Caster, out var actor) || !actor.Player) continue;
             if (actor.Enemy)
             {
                 if (hit.Primary)

@@ -31,9 +31,10 @@ internal sealed partial class MachinistTriggerFeature
                      $"护盾 {decision.Snapshot.Shield} · 回血预留 {plan.Regen} · 外部伤害 {plan.AlliedCredit}";
     }
 
-    private void Record(MachinistTriggerSettings settings, in Decision decision, bool accepted)
+    private void Record(MachinistTriggerSettings settings, in Decision decision, PvpActionResult result)
     {
         var plan = decision.Plan;
+        var accepted = result == PvpActionResult.Pending ? "Pending" : (result == PvpActionResult.Accepted).ToString();
         var line = $"{DateTimeOffset.Now:O} zone={territory} job={decision.Snapshot.Job} " +
                    $"hp={decision.Snapshot.Hp} shield={decision.Snapshot.Shield} action={(uint)plan.Next} " +
                    $"damage={plan.Damage} required={plan.Required} regen={plan.Regen} allied={plan.AlliedCredit} " +

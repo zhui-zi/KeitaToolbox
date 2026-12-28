@@ -97,6 +97,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         nextScan = nextAction = nextSelect = combatEndedAt = 0;
         if (zone)
         {
+            experimentalPacketSequencer.Reset();
             character = job = territory = 0;
             matchEnded = stopped = inPvp = training = false;
         }
@@ -217,7 +218,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             return;
         }
 
-        var scan = NeedCombat || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
+        var scan = NeedCombat || experimentalPacketGate.HasPending || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
                    r.ShowControl || r.ShowNext || r.ShowCooldown || r.ShowTimeline || r.TintDisabled || markLedger.HasWork ||
                    fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite || cfg.Experimental.Dancer.Enabled;
         if (!scan)
@@ -272,6 +273,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (restoreAt != 0 && !watching) RestoreTarget();
         Scan(player);
         UpdateEvents();
+        experimentalPacketGate.Expire(now);
         UpdateInput();
         ObserveLb();
         UpdateFocus();

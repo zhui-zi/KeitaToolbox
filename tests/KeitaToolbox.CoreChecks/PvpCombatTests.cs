@@ -181,6 +181,61 @@ public sealed class PvpCombatTests
     }
 
     [TestMethod]
+    [DataRow(0, 600)]
+    [DataRow(50, 600)]
+    [DataRow(80, 600)]
+    [DataRow(100, 600)]
+    [DataRow(150, 600)]
+    [DataRow(600, 600)]
+    [DataRow(800, 800)]
+    [DataRow(1430, 1430)]
+    public void ConfirmedZantetsukenLeavesAFullSmiteWindowAfterTheLock(int delay, int readyAfter)
+    {
+        var enemy = Actor(2, hp: 20000, z: 4).Buff(3202, 1);
+        var b = Battle(34, enemy);
+        b.Settings.Finish.ChainSmite = true;
+        var start = b.Now = 0;
+        var gate = new PvpPacketSubmitGate();
+        var move = new PvpIntent(29537, enemy, "test", Limit: true);
+        Assert.IsTrue(gate.TrackAttempt(new(PvpPacketState.Unconfirmed, 42), move.Snapshot(start)));
+        Assert.IsNull(b.Finish());
+
+        b.Now = start + delay;
+        var hit = new PvpEvent(1, 2, 29537, b.Now, Sequence: 9000, SourceSequence: 42);
+        Assert.IsTrue(gate.TryConfirm(hit, out var confirmed));
+        b.Committed(confirmed, gate.AnimationLockUntil);
+        b.ObserveOwn(hit);
+        if (delay < readyAfter)
+        {
+            b.Now = start + readyAfter - 1;
+            Assert.IsTrue(gate.IsAnimationLocked(b.Now));
+            Assert.IsNull(b.Finish());
+        }
+        b.Now = start + readyAfter;
+        Assert.IsFalse(gate.IsAnimationLocked(b.Now));
+        Assert.AreEqual(43248u, b.Finish()?.Action);
+        b.Now += 499;
+        Assert.AreSame(enemy, b.Finish()?.Target);
+        b.Now++;
+        Assert.IsNull(b.Finish());
+    }
+
+    [TestMethod]
+    public void DelayedZantetsukenConfirmationCannotRepeatAManualSmite()
+    {
+        var enemy = Actor(2, hp: 20000, z: 4).Buff(3202, 1);
+        var b = Battle(34, enemy);
+        b.Settings.Finish.ChainSmite = true;
+        var move = new PvpIntent(29537, enemy, "test", Limit: true).Snapshot(b.Now);
+        b.Now += 300;
+        b.ObserveOwn(new(1, 2, 43248, b.Now));
+        b.Now += 500;
+        b.Committed(move, move.Time + PvpPacketSubmitGate.AnimationLockMs);
+        b.ObserveOwn(new(1, 2, 29537, b.Now));
+        Assert.IsNull(b.Finish());
+    }
+
+    [TestMethod]
     public void MultiZantetsukenCanUseAnUnmarkedCenterOnlyWhenRequested()
     {
         var left = Actor(2, z: 12, x: -4).Buff(3202, 1);
