@@ -356,7 +356,8 @@ internal sealed partial class PvpCombat
             29532 => !Has(3201) && (emergency ? !Near(5) && o.Dash : next is 29523 or 29524 or 29525),
             29533 => Near(5) && !Has(1240),
             29535 => o.MineuchiAny || e.Has(3202, Self.Id),
-            29536 => !Self.HasAny(Settings.Survival.PurifyStatuses) && !PvpThreats.ImmuneToControl(Self) && Near(5),
+            // Keep the button available to manual requests. Only Survive may predict incoming control.
+            29536 => false,
             29526 or 29527 or 29528 => Has(3201),
             41457 => Ends(4308, 1),
             29543 or 29544 or 29548 => Has(2863),

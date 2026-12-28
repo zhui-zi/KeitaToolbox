@@ -214,14 +214,14 @@ internal sealed partial class PvpCombat
     {
         var s = Settings.Survival;
         if (GuardLocked) return null;
-        if (s.Purify && Threats.NeedPurify(Self, s, Now))
+        if (Threats.NeedPurify(Self, s, Now, out var canPrevent))
         {
             var controlled = Self.HasAny(s.PurifyStatuses);
             var cleanse = Self.Job switch
             {
                 23 when controlled => 29400u,
                 24 when controlled => 29227u,
-                34 when !controlled && Threats.CanPrevent(Now) => 29536u,
+                34 when !controlled && canPrevent && Adjust(29536) == 29536 => 29536u,
                 _ => 0u,
             };
             if (Mode != PvpRunMode.Off && cleanse != 0)
@@ -331,13 +331,9 @@ internal sealed partial class PvpCombat
             Check(new(43248, chained, "斩铁剑追击")) is { } follow) return follow;
         if (Self.Job == 34 && f.Samurai != PvpSamurai.Off)
         {
-            var enemy = PvpSelection.Samurai(Self, Enemies, f, e => Ready(new(29537, e, "斩铁剑")));
-            if (enemy != null)
-            {
-                var hits = Enemies.Count(e => PvpSelection.ZantetsukenKills(e, Self.Id) &&
-                    !e.Immune && MathF.Abs(e.Height - enemy.Height) <= 5 && Vector2.Distance(e.Xz, enemy.Xz) <= f.Radius);
-                return new(29537, enemy, "斩铁剑", Select: f.SelectSamurai, Limit: true, Hits: hits);
-            }
+            var aim = PvpSelection.Samurai(Self, Enemies, f, e => Ready(new(29537, e, "斩铁剑")));
+            if (aim is { } plan)
+                return new(29537, plan.Target, "斩铁剑", Select: f.SelectSamurai, Limit: true, Hits: plan.Hits);
         }
         if (Self.Job == 30 && f.Ninja)
         {

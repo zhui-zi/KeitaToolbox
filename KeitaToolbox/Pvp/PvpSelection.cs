@@ -64,26 +64,33 @@ internal static class PvpSelection
         _ => e.Hp,
     };
 
-    internal static bool ZantetsukenKills(PvpUnit target, uint source)
-        => target.Available && target.Player && target.Enemy && target.Has(3202, source) &&
-           target.EffectiveHp <= target.MaxHp;
-
-    internal static PvpUnit? Samurai(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpFinishers cfg,
+    internal static PvpAim? Samurai(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpFinishers cfg,
         Func<PvpUnit, bool> ready)
     {
-        bool Valid(PvpUnit e) => e.Player && e.Available && e.Enemy && (!cfg.ExcludeProtected || !e.Immune);
-        bool Marked(PvpUnit e) => Valid(e) && ZantetsukenKills(e, self.Id);
+        bool ValidCenter(PvpUnit e) => e.Player && e.Available && e.Enemy && (!cfg.ExcludeProtected || !e.Immune);
+        bool Marked(PvpUnit e) => e.Has(3202, self.Id) && e.EffectiveHp <= e.MaxHp;
+        bool Hittable(PvpUnit e) => e.Player && e.Available && e.Enemy && !e.Immune && Marked(e);
         if (cfg.Samurai == PvpSamurai.Multi)
-            return PvpGeometry.Cluster(enemies, cfg.SamuraiRange + self.Radius, cfg.Radius, 5,
-                cfg.Minimum, Marked, cfg.UnmarkedCenter, e => Valid(e) && ready(e), includeTargetRadius: true).Target;
+        {
+            // Center selection may be permissive, but protected enemies never count toward the minimum.
+            var (center, hits) = PvpGeometry.Cluster(enemies, cfg.SamuraiRange + self.Radius, cfg.Radius, 5,
+                cfg.Minimum, Hittable, allowUnmarked: true,
+                center: e => ValidCenter(e) && (cfg.UnmarkedCenter || Marked(e)) && ready(e), includeTargetRadius: true);
+            return center == null ? null : new PvpAim(center, hits);
+        }
         if (cfg.Samurai != PvpSamurai.Single) return null;
         PvpUnit? best = null;
         foreach (var e in enemies)
-            if (Marked(e) && e.Distance <= cfg.SamuraiRange + self.Radius + e.Radius && ready(e) &&
+            if (ValidCenter(e) && Marked(e) && e.Distance <= cfg.SamuraiRange + self.Radius + e.Radius && ready(e) &&
                 (best == null || e.Remaining(3202, self.Id) < best.Remaining(3202, self.Id) ||
                  e.Remaining(3202, self.Id) == best.Remaining(3202, self.Id) && e.Distance < best.Distance))
                 best = e;
-        return best;
+        if (best == null) return null;
+        var count = 0;
+        foreach (var e in enemies)
+            if (MathF.Abs(e.Height - best.Height) <= 5 &&
+                Vector2.DistanceSquared(e.Xz, best.Xz) <= cfg.Radius * cfg.Radius && Hittable(e)) count++;
+        return new PvpAim(best, count);
     }
 
     internal static bool CanNinja(PvpUnit e, PvpFinishers cfg, uint current)
@@ -156,7 +163,9 @@ internal sealed class PvpThreats
     private long guardAt, guardUntil, purifyAt, purifyUntil, healUntil;
     private readonly Dictionary<(uint Status, uint Source), long> controls = [];
     private readonly List<(uint Status, uint Source)> expired = [];
-    private bool preventive;
+    private enum PurifyTrigger { Status, Area, Action }
+    private PurifyTrigger purifyTrigger;
+    private PvpEvent purifyEvent;
     private uint dragoon;
     private long dragoonAt;
 
@@ -170,12 +179,29 @@ internal sealed class PvpThreats
             guardAt = hit.Time + cfg.GuardDelay;
             guardUntil = guardAt + 1000;
         }
-        if (hit.Time < purifyUntil) return;
+        if (!cfg.Purify)
+        {
+            purifyUntil = 0;
+            return;
+        }
+        var status = targetsSelf && cfg.PrePurify && hit.Status != 0 && cfg.PurifyStatuses.Contains(hit.Status);
+        if (hit.Time < purifyUntil && TriggerEnabled(cfg))
+        {
+            // The action arrives before its status effects. Keep the original delay for the same hit.
+            if (status && purifyTrigger == PurifyTrigger.Action && hit.Caster == purifyEvent.Caster &&
+                hit.Action == purifyEvent.Action && hit.Time == purifyEvent.Time && hit.Sequence == purifyEvent.Sequence)
+            {
+                purifyTrigger = PurifyTrigger.Status;
+                purifyEvent = hit;
+            }
+            return;
+        }
+        purifyUntil = 0;
         var area = cfg.AoePurify && nearby && cfg.AreaActions.Contains(hit.Action);
-        var special = targetsSelf && cfg.PurifyActions.Contains(hit.Action) &&
-            (hit.Action != 29081 || cfg.FastBlota) && (hit.Action != 41509 || cfg.FastReply);
-        if (!area && !special && !(targetsSelf && cfg.PrePurify && hit.Status != 0 && cfg.PurifyStatuses.Contains(hit.Status))) return;
-        preventive = area || cfg.PrePurify;
+        var special = targetsSelf && FastPurify(cfg, hit.Action);
+        if (!area && !special && !status) return;
+        purifyEvent = hit;
+        purifyTrigger = area ? PurifyTrigger.Area : status ? PurifyTrigger.Status : PurifyTrigger.Action;
         purifyAt = hit.Time + (area ? Delay(cfg.AoeMinMs, cfg.AoeMaxMs) :
             special ? cfg.SpecialDelay : Delay(cfg.PurifyMin, cfg.PurifyMax));
         purifyUntil = purifyAt + 800;
@@ -209,22 +235,42 @@ internal sealed class PvpThreats
     internal static bool ImmuneToControl(PvpUnit unit) =>
         unit.Guard || unit.Has(3248) || unit.Has(1303) || unit.Has(1320) || unit.Has(4096);
 
-    internal bool CanPrevent(long now) => preventive && now >= purifyAt && now < purifyUntil;
+    private static bool FastPurify(PvpSurvival cfg, uint action) =>
+        cfg.PurifyActions.Contains(action) && (action != 29081 || cfg.FastBlota) && (action != 41509 || cfg.FastReply);
 
-    internal bool NeedPurify(PvpUnit self, PvpSurvival cfg, long now)
+    private bool TriggerEnabled(PvpSurvival cfg) => purifyTrigger switch
     {
+        PurifyTrigger.Area => cfg.AoePurify && cfg.AreaActions.Contains(purifyEvent.Action),
+        PurifyTrigger.Status => cfg.PrePurify && cfg.PurifyStatuses.Contains(purifyEvent.Status),
+        _ => FastPurify(cfg, purifyEvent.Action),
+    };
+
+    internal bool NeedPurify(PvpUnit self, PvpSurvival cfg, long now, out bool canPrevent)
+    {
+        canPrevent = false;
+        if (controls.Count > 0)
+        {
+            expired.Clear();
+            foreach (var key in controls.Keys)
+                if (!cfg.PurifyStatuses.Contains(key.Status) || !self.Has(key.Status, key.Source)) expired.Add(key);
+            foreach (var key in expired) controls.Remove(key);
+        }
+        if (!cfg.Purify)
+        {
+            // Cancel predictions without forgetting cleanses for statuses that are still present.
+            purifyUntil = 0;
+            return false;
+        }
         if (ImmuneToControl(self))
         {
             controls.Clear();
             purifyUntil = 0;
             return false;
         }
-        expired.Clear();
-        foreach (var key in controls.Keys)
-            if (!cfg.PurifyStatuses.Contains(key.Status) || !self.Has(key.Status, key.Source)) expired.Add(key);
-        foreach (var key in expired) controls.Remove(key);
 
+        if (now >= purifyUntil || !TriggerEnabled(cfg)) purifyUntil = 0;
         var needed = now >= purifyAt && now < purifyUntil;
+        canPrevent = needed && purifyTrigger != PurifyTrigger.Action;
         foreach (var s in self.Statuses)
         {
             if (!cfg.PurifyStatuses.Contains(s.Id)) continue;
@@ -266,6 +312,7 @@ internal sealed class PvpThreats
         guardAt = guardUntil = purifyAt = purifyUntil = healUntil = dragoonAt = 0;
         controls.Clear();
         dragoon = 0;
-        preventive = false;
+        purifyTrigger = default;
+        purifyEvent = default;
     }
 }
