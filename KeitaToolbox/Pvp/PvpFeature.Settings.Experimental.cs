@@ -149,7 +149,7 @@ internal sealed unsafe partial class PvpFeature
         {
             if (experimentalHideError.Length > 0)
                 Plugin.DrawColoredWrapped(warning, $"目标选择事件钩子不可用：{experimentalHideError}");
-            else if (!experimentalHideRegistered)
+            else if (experimentalHideTarget is not { Active: true })
                 Plugin.DrawColoredWrapped(warning, "目标选择回调尚未注册，当前未拦截目标选择。");
             else Plugin.DrawWrapped($"已在本机拦截 {experimentalHideIntercepts} 次敌方目标选择。");
         }
@@ -170,6 +170,7 @@ internal sealed unsafe partial class PvpFeature
                 p.PacketLengthOverride = (uint)Math.Clamp(declared, 0, 1024);
                 edited = true;
             }
+            Hint("自动长度默认写入 48 字节（与 OmenTools UseAction 包体一致）。若抓到的真实包长度字段不同，可用上方数值校准（48 至 1024）；发包失败时继续使用原生 ActionManager。");
             if (!PvpPacketRules.IsSafeLength(p.PacketLengthOverride))
                 Plugin.DrawColoredWrapped(warning, "长度字段过短，已停止发送。请检查设置。");
             if (experimentalSamples?.Failure is { } sampleError && p.CaptureRealPackets)
@@ -199,24 +200,26 @@ internal sealed unsafe partial class PvpFeature
                 }
                 if (ImGui.Button("发送测试包"))
                 {
-                    if (!uint.TryParse(actionText, out var manualAction) || manualAction == 0) Notice("请输入有效的动作 ID。");
-                    else if (!ulong.TryParse(inputs.GetValueOrDefault("PacketTarget", "0"), out var manualTarget))
-                        Notice("目标 ID 无效；可填写 0 或使用当前选中目标。");
-                    else
+                    ulong manualTarget = PvpPacketRules.NoTargetId;
+                    var targetValid = true;
+                    if (p.UseCurrentTarget)
                     {
-                        if (p.UseCurrentTarget)
-                        {
-                            manualTarget = Plugin.Targets.Target is { Address: not 0 } current
-                                ? current.GameObjectId : PvpPacketRules.NoTargetId;
-                        }
-                        else if (manualTarget == 0) manualTarget = PvpPacketRules.NoTargetId;
-                        if (SendExperimentalPacket(manualAction, manualTarget, null, out var sentState))
-                        {
-                            edited = true;
-                            Notice("测试包已发出（仅代表已交给网络层，不代表服务器接受）。");
-                        }
-                        else Notice(StateText(sentState) + (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
+                        if (Plugin.Targets.Target is { Address: not 0 } current) manualTarget = current.GameObjectId;
                     }
+                    else if (ulong.TryParse(inputs.GetValueOrDefault("PacketTarget", "0"), out var explicitTarget))
+                    {
+                        manualTarget = explicitTarget == 0 ? PvpPacketRules.NoTargetId : explicitTarget;
+                    }
+                    else targetValid = false;
+
+                    if (!uint.TryParse(actionText, out var manualAction) || manualAction == 0) Notice("请输入有效的动作 ID。");
+                    else if (!targetValid) Notice("目标 ID 无效；可填写 0 或使用当前选中目标。");
+                    else if (SendExperimentalPacket(manualAction, manualTarget, null, out var sentState))
+                    {
+                        edited = true;
+                        Notice("测试包已发出（仅代表已交给网络层，不代表服务器接受）。");
+                    }
+                    else Notice(StateText(sentState) + (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
                 }
                 Hint("也可使用 /ktb pvp packet <动作ID> [目标ID|self]。");
             }
@@ -265,7 +268,7 @@ internal sealed unsafe partial class PvpFeature
         if (z.Enabled)
         {
             Toggle("所有区域都抓取（关闭则只抓取区域 1359）", ref z.AllTerritories);
-            Hint("只观察，不拦截或修改包。每行依次记录时间、区域、opcode、参数字段和原始包前 32 字节十六进制。上限 200000 个包。");
+            Hint("只观察，不拦截或修改包。每行依次记录时间、区域、opcode、参数字段和原始包前 32 至 64 字节十六进制（含包头与部分负载）。上限 200000 个包。");
             if (Plugin.ClientState.TerritoryType != 1359 && !z.AllTerritories)
                 Hint("当前区域不在抓取范围；开启「所有区域都抓取」可在当前区域记录。");
             var log = experimentalZoneLog.Snapshot();

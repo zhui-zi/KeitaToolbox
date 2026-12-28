@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -33,6 +34,8 @@ internal sealed unsafe partial class PvpFeature
     }
 
     private readonly PvpPacketHistory experimentalPacketHistory = new();
+    private readonly PvpPacketSequencer experimentalPacketSequencer = new();
+    private readonly PvpPacketSubmitGate experimentalPacketGate = new();
     private PvpObservationSubscription? experimentalSamples, experimentalZoneFallback;
     private Hook<ExperimentalZoneSendPacketDelegate>? experimentalZoneHook;
     private bool experimentalZoneHookAttempted;
@@ -87,6 +90,21 @@ internal sealed unsafe partial class PvpFeature
         SetExperimentalZoneCaptureEnabled(false, now);
     }
 
+    private void ResetExperimentalPacketState()
+    {
+        experimentalPacketSequencer.Reset();
+        experimentalPacketGate.Reset();
+    }
+
+    private void ConfirmExperimentalPacketAction(uint actionId) =>
+        experimentalPacketGate.ConfirmAction(actionId);
+
+    private bool IsExperimentalPacketLocked(long now) =>
+        experimentalPacketGate.IsAnimationLocked(now);
+
+    private bool IsExperimentalPacketActionInFlight(uint actionId, long now) =>
+        experimentalPacketGate.IsActionInFlight(actionId, now);
+
     private void DisposeExperimentalPacketRuntime()
     {
         experimentalZoneLog.Dispose();
@@ -97,6 +115,7 @@ internal sealed unsafe partial class PvpFeature
             Plugin.Log.Warning(zoneError, "Zone observation could not detach.");
         if (!experimentalZoneHookFailed) DisposeExperimentalHook(experimentalZoneHook);
         experimentalPacketHistory.Reset();
+        ResetExperimentalPacketState();
     }
 
     private void EnsureExperimentalZoneCapture()
@@ -173,8 +192,10 @@ internal sealed unsafe partial class PvpFeature
         if (packet == 0 || !experimentalZoneLog.Active) return;
         try
         {
-            var header = new ReadOnlySpan<byte>((void*)packet, PvpPacketRules.ZoneDumpBytes);
-            experimentalZoneLog.Record(header, a3, a4, priority, opcode);
+            var header = new ReadOnlySpan<byte>((void*)packet, PvpPacketRules.ZoneHeaderBytes);
+            var declared = BinaryPrimitives.ReadUInt32LittleEndian(header[PvpPacketRules.DeclaredLengthOffset..]);
+            var dump = new ReadOnlySpan<byte>((void*)packet, PvpPacketRules.ResolveZoneDumpLength(declared));
+            experimentalZoneLog.Record(dump, a3, a4, priority, opcode);
         }
         catch (Exception ex) { experimentalZoneLog.Fault(ex); }
     }
@@ -235,12 +256,12 @@ internal sealed unsafe partial class PvpFeature
             var player = Plugin.ObjectTable.LocalPlayer!;
             var normalizedTarget = targetId == 0 ? PvpPacketRules.NoTargetId : targetId;
             Vector3? targetPosition = null;
-            if (!isLocation && normalizedTarget != PvpPacketRules.NoTargetId && targetId != player.GameObjectId && targetId <= uint.MaxValue &&
-                Plugin.ObjectTable.SearchById((uint)targetId) is { } target) targetPosition = target.Position;
+            if (!isLocation && normalizedTarget != PvpPacketRules.NoTargetId && normalizedTarget != player.GameObjectId &&
+                Plugin.ObjectTable.SearchById(normalizedTarget) is { } target) targetPosition = target.Position;
             var rotation = PvpPacketRules.ResolveRotation(player.Position, player.Rotation, normalizedTarget,
-                isLocation ? location : targetPosition);
+                isLocation ? location : targetPosition, isLocation);
             var manager = ActionManager.Instance();
-            var sequence = PvpPacketRules.NextSequence(manager == null ? (ushort)0 : manager->LastUsedActionSequence);
+            var sequence = experimentalPacketSequencer.Next(manager == null ? (ushort)0 : manager->LastUsedActionSequence);
             var packet = new ExperimentalPacketBuffer();
             byte* ptr = packet.Data;
             var span = new Span<byte>(ptr, (int)PvpPacketRules.MaximumLengthOverride);
@@ -248,6 +269,7 @@ internal sealed unsafe partial class PvpFeature
                 location ?? default, sequence, cfg.PacketLengthOverride);
             var sample = PvpPacketRules.ParseSample(span, isLocation, opcode);
             GamePacketManager.Instance().SendPackt(packet);
+            if (manager != null) manager->LastUsedActionSequence = sequence;
             experimentalPacketHistory.RecordSynthetic(sample);
             cfg.LastActionId = actionId;
             cfg.LastTargetId = normalizedTarget;
@@ -263,12 +285,15 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private bool TrySendExperimentalAutomated(uint actionId, ulong targetId, Vector3? location, out bool sent)
+    private bool TrySendExperimentalAutomated(uint actionId, ulong targetId, Vector3? location, long now, out bool sent)
     {
         sent = false;
         var cfg = Config.Experimental.Packet;
         if (!cfg.Enabled || !cfg.UseForAutomation || ExperimentalBlocked) return false;
+        if (experimentalPacketGate.IsAnimationLocked(now) || experimentalPacketGate.IsActionInFlight(actionId, now))
+            return true;
         if (!SendExperimentalPacket(actionId, targetId, location, out _)) return false;
+        experimentalPacketGate.RecordSubmitted(actionId, now);
         sent = true;
         return true;
     }

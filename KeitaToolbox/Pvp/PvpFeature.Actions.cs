@@ -151,6 +151,7 @@ internal sealed unsafe partial class PvpFeature
         var manager = ActionManager.Instance();
         if (!actionable || manager == null || !intent.Target.Available || !IsAllowedAction(intent.Action)) return false;
         var id = intent.Action;
+        if (!manualAim && IsExperimentalPacketActionInFlight(id, combat.Now)) return false;
         var shape = Shape(id);
         if (submittedLb is { } sent && (shape.Limit || intent.Limit || id == sent.Action)) return false;
         if (PvpRotation.RequiresSwap(id) && Adjusted(PvpRotation.Button(id)) != id) return false;
@@ -214,8 +215,8 @@ internal sealed unsafe partial class PvpFeature
             machinist?.Suspend(state);
             return;
         }
-        if (combat.Now < nextAction || manager->AnimationLock > 0 || combat.Self.Cast != 0 ||
-            manager->ActionQueued || manager->AreaTargetingActionId != 0)
+        if (combat.Now < nextAction || manager->AnimationLock > 0 || IsExperimentalPacketLocked(combat.Now) ||
+            combat.Self.Cast != 0 || manager->ActionQueued || manager->AreaTargetingActionId != 0)
         {
             if (!teach && MachinistActive) machinist?.Update(observeOnly: true);
             if (waitForMachinist && !machinist!.OwnsTarget) UpdateHardTarget(teach);
@@ -321,8 +322,8 @@ internal sealed unsafe partial class PvpFeature
             !(Plugin.ClientState.IsPvPExcludingDen || training && combat.Enemies.Count == 1 &&
                 Plugin.Targets.Target?.EntityId == combat.Enemies[0].Id &&
                 (move.Target.Id == character || move.Target.Id == combat.Enemies[0].Id)) ||
-            !CanUse(move) || !HostReady(move) || manager->AnimationLock > 0 || manager->ActionQueued ||
-            manager->AreaTargetingActionId != 0) return false;
+            !CanUse(move) || !HostReady(move) || manager->AnimationLock > 0 || IsExperimentalPacketLocked(combat.Now) ||
+            manager->ActionQueued || manager->AreaTargetingActionId != 0) return false;
         if (move.Select && move.Target.Enemy)
         {
             var old = Plugin.Targets.Target?.EntityId ?? 0;
@@ -345,7 +346,7 @@ internal sealed unsafe partial class PvpFeature
         submitting = true;
         try
         {
-            accepted = TrySendExperimentalAutomated(move.Action, id, move.Point, out var packetSent) ? packetSent :
+            accepted = TrySendExperimentalAutomated(move.Action, id, move.Point, combat.Now, out var packetSent) ? packetSent :
                 move.Point is { } point
                     ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
                     : manager->UseAction(ActionType.Action, move.Action, id);
@@ -450,6 +451,7 @@ internal sealed unsafe partial class PvpFeature
         submittedLb = null;
         gauge = 0;
         gaugeTimer.Clear();
+        ResetExperimentalPacketState();
         detail = "";
     }
 }

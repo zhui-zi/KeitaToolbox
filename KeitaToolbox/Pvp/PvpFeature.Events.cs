@@ -138,6 +138,7 @@ internal sealed unsafe partial class PvpFeature
             {
                 if (!hit.Primary) continue;
                 if (MachinistActive) machinist?.ObserveEffect(hit.Action, hit.Target, hit.Time);
+                ConfirmExperimentalPacketAction(hit.Action);
                 ConfirmLimit(hit.Action);
                 if (Shape(hit.Action).Id == 0) continue;
                 runLog.Record(PvpLevel.Trace, "战斗", $"{Name(hit.Action)} ({hit.Action}) 已生效");

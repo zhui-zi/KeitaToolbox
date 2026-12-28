@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -26,7 +27,7 @@ internal sealed unsafe partial class PvpFeature
         "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 54 41 55 41 56 41 57 48 83 EC ?? 4C 8B 35 ?? ?? ?? ?? 48 8B D9";
     private const string GetRadiusSignature =
         "40 53 48 83 EC ?? 48 8B D9 80 FA 01 75 ?? 48 8B 01 FF 50 10 83 F8 01 75 ??";
-    private const string TargetBlockedSignature = "75 ?? B8 ?? ?? ?? ?? EB ?? 41 81 FE";
+    private const string TargetBlockedSignature = "75 ?? B8 32 02 00 00 EB ?? 41 81 FE";
 
     private delegate uint ExperimentalActionRangeDelegate(uint actionId, NativeObject* source, NativeObject* target);
     [return: MarshalAs(UnmanagedType.U1)]
@@ -41,10 +42,12 @@ internal sealed unsafe partial class PvpFeature
     private Hook<ExperimentalGetRadiusDelegate>? experimentalRadiusHook;
     private string experimentalRangeError = "", experimentalBeaconError = "", experimentalRequirementsError = "";
     private string experimentalTargetBlockedError = "", experimentalRadiusError = "", experimentalHideError = "";
-    private long nextExperimentalRetry;
+    private PvpRetry experimentalRangeRetry, experimentalBeaconRetry, experimentalRequirementsRetry;
+    private PvpRetry experimentalRadiusRetry, experimentalTargetBlockedRetry;
     private nint experimentalSpeedOffset;
     private long nextExperimentalSpeedOffsetScan;
-    private bool experimentalHideRegistered;
+    private PvpObservationSubscription? experimentalHideTarget;
+    private readonly ConcurrentDictionary<uint, bool> experimentalAffectsPosition = [];
     private int experimentalHideIntercepts;
     private int experimentalFailures;
 
@@ -100,9 +103,10 @@ internal sealed unsafe partial class PvpFeature
         advancedTools?.SetPvpNativeRequests(speedActive, speedContainer, factor,
             !gateBlocked && (exp.MoveForbiddenBypass || experimentalDancerPulsing), !gateBlocked && exp.NoFall);
 
-        ReconcileExperimentalHooks(now, gateBlocked);
-        UpdateExperimentalHideTargetRegistration(now, gateBlocked);
-        UpdateExperimentalPacketRuntime(now, blocked || !loaded, alive);
+        var sessionBlocked = blocked || !loaded;
+        ReconcileExperimentalHooks(now, sessionBlocked, alive);
+        UpdateExperimentalHideTargetRegistration(now, sessionBlocked);
+        UpdateExperimentalPacketRuntime(now, sessionBlocked, alive);
     }
 
     private void DisposeExperimental()
@@ -319,24 +323,23 @@ internal sealed unsafe partial class PvpFeature
         experimentalDancerMaxForward = experimentalDancerMaxHorizontal = 0;
     }
 
-    private void ReconcileExperimentalHooks(long now, bool blocked)
+    private void ReconcileExperimentalHooks(long now, bool sessionBlocked, bool alive)
     {
         var exp = Config.Experimental;
+        var blocked = sessionBlocked || !alive;
         var dash = exp.Dash;
         var dashEnabled = dash.Enabled && !blocked;
         var wantRange = dashEnabled && (dash.GlobalRangeBypass || dash.EnableAllActions || dash.Actions.Count > 0);
         var wantBeacon = dashEnabled && dash.IgnoreBeaconWalls && (dash.EnableAllActions || dash.Actions.Count > 0);
         var wantRequirements = dashEnabled && dash.UnlockUsability && (dash.EnableAllActions || dash.Actions.Count > 0);
         var wantRadius = !blocked && exp.Hitbox.Enabled && exp.Hitbox.HitboxAdjust > 0;
-        var wantBlockedPatch = !blocked && exp.IgnoreTargetBlocked;
-        var retry = now >= nextExperimentalRetry;
+        var wantBlockedPatch = !sessionBlocked && exp.IgnoreTargetBlocked;
 
-        if (wantRange && experimentalRangeHook == null && retry) TryCreateExperimentalRangeHook();
-        if (wantBeacon && experimentalBeaconHook == null && retry) TryCreateExperimentalBeaconHook();
-        if (wantRequirements && experimentalRequirementsHook == null && retry) TryCreateExperimentalRequirementsHook();
-        if (wantRadius && experimentalRadiusHook == null && retry) TryCreateExperimentalRadiusHook();
-        if (wantBlockedPatch && experimentalTargetBlockedPatch == null && retry) TryCreateExperimentalTargetPatch();
-        if (retry) nextExperimentalRetry = now + 30000;
+        if (wantRange && experimentalRangeHook == null && experimentalRangeRetry.Due(now)) TryCreateExperimentalRangeHook(now);
+        if (wantBeacon && experimentalBeaconHook == null && experimentalBeaconRetry.Due(now)) TryCreateExperimentalBeaconHook(now);
+        if (wantRequirements && experimentalRequirementsHook == null && experimentalRequirementsRetry.Due(now)) TryCreateExperimentalRequirementsHook(now);
+        if (wantRadius && experimentalRadiusHook == null && experimentalRadiusRetry.Due(now)) TryCreateExperimentalRadiusHook(now);
+        if (wantBlockedPatch && experimentalTargetBlockedPatch == null && experimentalTargetBlockedRetry.Due(now)) TryCreateExperimentalTargetPatch(now);
 
         SetExperimentalHookEnabled(experimentalRangeHook, wantRange);
         SetExperimentalHookEnabled(experimentalBeaconHook, wantBeacon);
@@ -357,7 +360,7 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private void TryCreateExperimentalRangeHook()
+    private void TryCreateExperimentalRangeHook(long now)
     {
         try
         {
@@ -365,16 +368,18 @@ internal sealed unsafe partial class PvpFeature
             if (address == 0) throw new InvalidOperationException("Action range address unavailable.");
             experimentalRangeHook = Plugin.Interop.HookFromAddress<ExperimentalActionRangeDelegate>(address, OnExperimentalRangeAndLos);
             experimentalRangeError = "";
+            experimentalRangeRetry.Reset();
         }
         catch (Exception ex)
         {
             experimentalRangeError = ex.GetType().Name;
+            experimentalRangeRetry.Failed(now);
             Plugin.Log.Warning(ex, "Unlimited dash range hook is unavailable.");
         }
     }
 
     // Reject ambiguous or non-code matches. Do not substitute a different address.
-    private static void RequireUniqueTextMatch(string signature, nint? expected = null)
+    private static nint RequireUniqueTextMatch(string signature, nint? expected = null)
     {
         var scanner = OmenTools.DService.Instance().SigScanner;
         var matches = scanner.ScanAllText(signature, default).Take(2).ToArray();
@@ -382,68 +387,77 @@ internal sealed unsafe partial class PvpFeature
         if (!PvpRuntimeSafety.UniqueTextMatch(matches, start, scanner.TextSectionSize, signature.Split(' ').Length) ||
             expected.HasValue && matches[0] != expected.Value)
             throw new InvalidOperationException("Missing, ambiguous or inconsistent native code signature.");
+        return matches[0];
     }
 
-    private void TryCreateExperimentalBeaconHook()
+    private void TryCreateExperimentalBeaconHook(long now)
     {
         try
         {
-            RequireUniqueTextMatch(BeaconLosCheckSignature);
-            experimentalBeaconHook = Plugin.Interop.HookFromSignature<ExperimentalBeaconLosDelegate>(BeaconLosCheckSignature, OnExperimentalBeaconLos);
+            var address = RequireUniqueTextMatch(BeaconLosCheckSignature);
+            experimentalBeaconHook = Plugin.Interop.HookFromAddress<ExperimentalBeaconLosDelegate>(address, OnExperimentalBeaconLos);
             experimentalBeaconError = "";
+            experimentalBeaconRetry.Reset();
         }
         catch (Exception ex)
         {
             experimentalBeaconError = ex.GetType().Name;
+            experimentalBeaconRetry.Failed(now);
             Plugin.Log.Warning(ex, "Dash beacon LOS hook is unavailable.");
         }
     }
 
-    private void TryCreateExperimentalRequirementsHook()
+    private void TryCreateExperimentalRequirementsHook(long now)
     {
         try
         {
             experimentalRequirementsHook = Plugin.Interop.HookFromSignature<ExperimentalRequirementsDelegate>(ActionRequirementsSignature, OnExperimentalRequirements);
             experimentalRequirementsError = "";
+            experimentalRequirementsRetry.Reset();
         }
         catch (Exception ex)
         {
             experimentalRequirementsError = ex.GetType().Name;
+            experimentalRequirementsRetry.Failed(now);
             Plugin.Log.Warning(ex, "Dash usability hook is unavailable.");
         }
     }
 
-    private void TryCreateExperimentalRadiusHook()
+    private void TryCreateExperimentalRadiusHook(long now)
     {
         try
         {
             experimentalRadiusHook = Plugin.Interop.HookFromSignature<ExperimentalGetRadiusDelegate>(GetRadiusSignature, OnExperimentalGetRadius);
             experimentalRadiusError = "";
+            experimentalRadiusRetry.Reset();
         }
         catch (Exception ex)
         {
             experimentalRadiusError = ex.GetType().Name;
+            experimentalRadiusRetry.Failed(now);
             Plugin.Log.Warning(ex, "Target hitbox radius hook is unavailable.");
         }
     }
 
-    private void TryCreateExperimentalTargetPatch()
+    private void TryCreateExperimentalTargetPatch(long now)
     {
         try
         {
-            var patch = new MemoryPatch(TargetBlockedSignature, new byte?[] { 0xEB, null });
-            try { RequireUniqueTextMatch(TargetBlockedSignature, patch.Address); }
-            catch
+            var address = RequireUniqueTextMatch(TargetBlockedSignature);
+            var patch = new MemoryPatch(address, new byte?[] { 0xEB, null });
+            if (!patch.IsValid)
             {
                 patch.Dispose();
-                throw;
+                throw new InvalidOperationException("Target-blocked patch address unavailable.");
             }
             experimentalTargetBlockedPatch = patch;
             experimentalTargetBlockedError = "";
+            experimentalTargetBlockedRetry.Reset();
         }
         catch (Exception ex)
         {
             experimentalTargetBlockedError = ex.GetType().Name;
+            experimentalTargetBlockedRetry.Failed(now);
             Plugin.Log.Warning(ex, "Target-blocked patch is unavailable.");
         }
     }
@@ -479,9 +493,12 @@ internal sealed unsafe partial class PvpFeature
 
     private bool ExperimentalAffectsPosition(uint actionId)
     {
+        if (experimentalAffectsPosition.TryGetValue(actionId, out var cached)) return cached;
         try
         {
-            return Plugin.Data.GetExcelSheet<SheetAction>().TryGetRow(actionId, out var row) && row.AffectsPosition;
+            var value = Plugin.Data.GetExcelSheet<SheetAction>().TryGetRow(actionId, out var row) && row.AffectsPosition;
+            experimentalAffectsPosition[actionId] = value;
+            return value;
         }
         catch (Exception) { return false; }
     }
@@ -554,30 +571,28 @@ internal sealed unsafe partial class PvpFeature
         catch (Exception) { return original; }
     }
 
+    private static PvpObservationSubscription ObserveExecuteCommand(ExecuteCommandManager.PreExecuteCommandDelegate handler) =>
+        new(() => ExecuteCommandManager.Instance().RegPre(handler), () => ExecuteCommandManager.Instance().Unreg(handler));
+
     private void UpdateExperimentalHideTargetRegistration(long now, bool blocked)
     {
         var want = !blocked && Config.Experimental.HideEnemyTarget;
-        if (want && !experimentalHideRegistered && now >= nextExperimentalRetry)
+        if (want) experimentalHideTarget ??= ObserveExecuteCommand(OnExperimentalExecuteCommand);
+        if (experimentalHideTarget?.Set(want, now) is { } error)
         {
-            try
-            {
-                experimentalHideRegistered = ExecuteCommandManager.Instance().RegPre(OnExperimentalExecuteCommand);
-                if (experimentalHideRegistered) experimentalHideError = "";
-            }
-            catch (Exception ex)
-            {
-                experimentalHideError = ex.GetType().Name;
-                Plugin.Log.Warning(ex, "Hide enemy target hook is unavailable.");
-            }
+            experimentalHideError = error.GetType().Name;
+            Plugin.Log.Warning(error, "Hide enemy target hook is unavailable.");
         }
-        if (!want) UnregisterExperimentalHideTarget();
+        else if (experimentalHideTarget is { Active: true } || !want)
+        {
+            experimentalHideError = "";
+        }
     }
 
     private void UnregisterExperimentalHideTarget()
     {
-        if (!experimentalHideRegistered) return;
-        try { ExecuteCommandManager.Instance().Unreg(OnExperimentalExecuteCommand); } catch (Exception) { }
-        experimentalHideRegistered = false;
+        if (experimentalHideTarget?.Set(false, Environment.TickCount64, force: true) is { } error)
+            Plugin.Log.Warning(error, "Hide enemy target hook failed to detach.");
     }
 
     private void OnExperimentalExecuteCommand(ref bool isPrevented, ref ExecuteCommandFlag command,
@@ -585,7 +600,7 @@ internal sealed unsafe partial class PvpFeature
     {
         try
         {
-            if (isPrevented || command != ExecuteCommandFlag.Target ||
+            if (isPrevented || experimentalHideTarget is not { Active: true } || command != ExecuteCommandFlag.Target ||
                 !Plugin.Framework.IsInFrameworkUpdateThread || Plugin.Framework.IsFrameworkUnloading ||
                 !Config.Experimental.HideEnemyTarget ||
                 ExperimentalBlocked || !Plugin.ClientState.IsPvP || param1 is 0 or 0xE0000000 ||
@@ -595,10 +610,14 @@ internal sealed unsafe partial class PvpFeature
             var system = TargetSystem.Instance();
             if (system == null) return;
             var previous = system->Target;
+            var localChara = (NativeCharacter*)local.Address;
+            var serverTarget = localChara->TargetId.Id;
+            if (serverTarget is not (0 or 0xE0000000))
+                ExecuteCommandManager.Instance().ExecuteCommand(ExecuteCommandFlag.Target, 0xE0000000);
             if (previous != null && (nint)previous != target.Address) system->PreviousTarget = previous;
             system->Target = (NativeObject*)target.Address;
             system->TargetObjectId = target.GameObjectId;
-            ((NativeCharacter*)local.Address)->SetTargetId(default);
+            localChara->SetTargetId(default);
             isPrevented = true;
             experimentalHideIntercepts++;
         }

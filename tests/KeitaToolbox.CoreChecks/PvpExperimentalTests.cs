@@ -178,7 +178,7 @@ public sealed class PvpExperimentalTests
         var target = 0x0123456789ABCDEFUL;
         PvpPacketRules.BuildActionPacket(bytes, 0x0123, 29402, target, 0f, false, default, 0x3344, 0);
         Assert.AreEqual(0x0123, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0)));
-        Assert.AreEqual(56u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8)));
+        Assert.AreEqual(48u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8)));
         Assert.AreEqual(29402u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(32)));
         Assert.AreEqual(0, bytes[36]);
         Assert.AreEqual(1, bytes[37]);
@@ -211,7 +211,7 @@ public sealed class PvpExperimentalTests
         Assert.IsFalse(sample.IsLocation);
         Assert.AreEqual("UseAction", sample.Kind);
         Assert.AreEqual(0x0123, sample.Opcode);
-        Assert.AreEqual(56u, sample.LengthField);
+        Assert.AreEqual(48u, sample.LengthField);
         Assert.AreEqual(29402u, sample.DwordAt0x20);
         Assert.AreEqual(7, sample.WordAt0x26);
         Assert.AreEqual(0x1122334455667788UL, sample.QwordAt0x30);
@@ -221,6 +221,8 @@ public sealed class PvpExperimentalTests
         Assert.AreEqual(42, PvpPacketRules.NextSequence(41));
         Assert.AreEqual(0.75f, PvpPacketRules.ResolveRotation(new(0, 0, 0), 0.75f, 1, null));
         Assert.AreEqual(0.75f, PvpPacketRules.ResolveRotation(new(0, 0, 0), 0.75f, PvpPacketRules.NoTargetId, new(1, 0, 1)));
+        Assert.AreEqual(MathF.PI / 2, PvpPacketRules.ResolveRotation(Vector3.Zero, 0.75f, PvpPacketRules.NoTargetId, new(3, 0, 0), isLocation: true), 0.0001f);
+        Assert.AreEqual(0f, PvpPacketRules.ResolveRotation(Vector3.Zero, 0.75f, 0, new(0, 0, 3), isLocation: true), 0.0001f);
         Assert.AreEqual(0f, PvpPacketRules.ResolveRotation(Vector3.Zero, 9, 1, new(0, 0, 3)), 0.0001f);
         Assert.AreEqual(MathF.PI / 2, PvpPacketRules.ResolveRotation(Vector3.Zero, 9, 1, new(3, 0, 0)), 0.0001f);
         Assert.AreEqual(9f, PvpPacketRules.ResolveRotation(Vector3.Zero, 9, 1, new(0, 0, 0)));
@@ -233,7 +235,13 @@ public sealed class PvpExperimentalTests
         Assert.AreEqual(PvpPacketState.NetworkUnready, PvpPacketRules.Evaluate(true, true, true, false, 1, false));
         Assert.AreEqual(PvpPacketState.Ready, PvpPacketRules.Evaluate(true, true, true, false, 1, true));
 
-        var raw = Enumerable.Range(0, 40).Select(i => (byte)i).ToArray();
+        Assert.AreEqual(32, PvpPacketRules.ResolveZoneDumpLength(0));
+        Assert.AreEqual(32, PvpPacketRules.ResolveZoneDumpLength(24));
+        Assert.AreEqual(48, PvpPacketRules.ResolveZoneDumpLength(48));
+        Assert.AreEqual(64, PvpPacketRules.ResolveZoneDumpLength(64));
+        Assert.AreEqual(64, PvpPacketRules.ResolveZoneDumpLength(512));
+
+        var raw = Enumerable.Range(0, 80).Select(i => (byte)i).ToArray();
         Assert.AreEqual((ushort)0x0100, PvpPacketRules.ReadZoneOpcode(raw));
         var stamp = new DateTime(2026, 12, 28, 13, 14, 15, 678);
         var line = PvpPacketRules.FormatZoneLine(stamp, 1359, 0x1234, raw, 0xA, 0xB, true);
@@ -243,7 +251,7 @@ public sealed class PvpExperimentalTests
         Assert.AreEqual("1359", parts[1]);
         Assert.AreEqual("0x1234", parts[2]);
         Assert.AreEqual("0x0000000A,0x0000000B,True", parts[3]);
-        Assert.AreEqual(64, parts[4].Length);
+        Assert.AreEqual(128, parts[4].Length);
     }
 
     [TestMethod]
@@ -270,5 +278,44 @@ public sealed class PvpExperimentalTests
         Assert.AreEqual(0, empty.RealCount);
         Assert.AreEqual(0, empty.SyntheticCount);
         Assert.IsNull(empty.Real);
+    }
+
+    [TestMethod]
+    public void PacketSequencerAdvancesMonotonicallyAcrossStaleGameStateAndWrapAround()
+    {
+        var sequencer = new PvpPacketSequencer();
+        Assert.AreEqual((ushort)11, sequencer.Next(10));
+        Assert.AreEqual((ushort)12, sequencer.Next(10));
+        Assert.AreEqual((ushort)13, sequencer.Next(12));
+        Assert.AreEqual((ushort)21, sequencer.Next(20));
+        sequencer.Reset();
+        Assert.AreEqual((ushort)0, sequencer.Next(65535));
+        Assert.AreEqual((ushort)1, sequencer.Next(65535));
+        Assert.AreEqual((ushort)2, sequencer.Next(0));
+    }
+
+    [TestMethod]
+    public void PacketSubmitGateEnforcesAnimationLockAndPerActionInFlightDedup()
+    {
+        var gate = new PvpPacketSubmitGate();
+        Assert.IsFalse(gate.IsAnimationLocked(1000));
+        Assert.IsFalse(gate.IsActionInFlight(29415, 1000));
+
+        gate.RecordSubmitted(29415, 1000);
+        Assert.IsTrue(gate.IsAnimationLocked(1599));
+        Assert.IsFalse(gate.IsAnimationLocked(1600));
+        Assert.IsTrue(gate.IsActionInFlight(29415, 1999));
+        Assert.IsFalse(gate.IsActionInFlight(29402, 1100));
+        Assert.IsFalse(gate.IsActionInFlight(29415, 2000));
+
+        gate.RecordSubmitted(29054, 3000);
+        Assert.IsTrue(gate.IsActionInFlight(29054, 3100));
+        gate.ConfirmAction(29054);
+        Assert.IsFalse(gate.IsActionInFlight(29054, 3100));
+        Assert.IsTrue(gate.IsAnimationLocked(3100));
+
+        gate.Reset();
+        Assert.IsFalse(gate.IsAnimationLocked(3100));
+        Assert.IsFalse(gate.IsActionInFlight(29054, 3100));
     }
 }

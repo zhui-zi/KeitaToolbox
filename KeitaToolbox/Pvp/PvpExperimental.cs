@@ -185,17 +185,18 @@ internal static class PvpDancerPulseRules
 
 internal static class PvpPacketRules
 {
-    internal const int SampleBytes = 56, ZoneDumpBytes = 32;
-    internal const uint MaximumLengthOverride = 1024, NoTargetId = 0xE0000000;
+    internal const int SampleBytes = 56, ZoneHeaderBytes = 32, ZoneDumpBytes = 64;
+    internal const uint DefaultDeclaredLength = 48, MinimumLengthOverride = 48, MaximumLengthOverride = 1024, NoTargetId = 0xE0000000;
     internal const int DeclaredLengthOffset = 8, ActionIdOffset = 32,
         SequenceOffset = 38, RotationOffset = 40, TargetOffset = 48;
     private const byte ActionKind = 1;
 
     internal static ushort NextSequence(ushort lastUsed) => unchecked((ushort)(lastUsed + 1));
 
-    internal static float ResolveRotation(Vector3 playerPosition, float playerRotation, ulong targetId, Vector3? targetPosition)
+    internal static float ResolveRotation(Vector3 playerPosition, float playerRotation, ulong targetId, Vector3? targetPosition,
+        bool isLocation = false)
     {
-        if (targetId is 0 or NoTargetId || !targetPosition.HasValue) return playerRotation;
+        if (!isLocation && targetId is 0 or NoTargetId || !targetPosition.HasValue) return playerRotation;
         var dx = targetPosition.Value.X - playerPosition.X;
         var dz = targetPosition.Value.Z - playerPosition.Z;
         return dx * dx + dz * dz > 0.0001f ? MathF.Atan2(dx, dz) : playerRotation;
@@ -203,15 +204,17 @@ internal static class PvpPacketRules
 
     internal static ushort EncodeRotation(float rotation) => (ushort)Math.Clamp((rotation + MathF.PI) * 10430.22f, 0f, 65535f);
 
-    internal const uint MinimumLengthOverride = 48;
     internal static bool IsSafeLength(uint lengthOverride) =>
         lengthOverride is 0 or >= MinimumLengthOverride and <= MaximumLengthOverride;
 
     internal static uint ResolveDeclaredLength(uint lengthOverride)
     {
         if (lengthOverride is > 0 and < MinimumLengthOverride) throw new ArgumentOutOfRangeException(nameof(lengthOverride));
-        return lengthOverride == 0 ? SampleBytes : Math.Min(lengthOverride, MaximumLengthOverride);
+        return lengthOverride == 0 ? DefaultDeclaredLength : Math.Min(lengthOverride, MaximumLengthOverride);
     }
+
+    internal static int ResolveZoneDumpLength(uint declaredLength) =>
+        (int)Math.Clamp(declaredLength, ZoneHeaderBytes, ZoneDumpBytes);
 
     internal static void BuildActionPacket(Span<byte> destination, int opcode, uint actionId, ulong targetId,
         float rotation, bool location, Vector3 point, ushort sequence, uint lengthOverride)
@@ -296,5 +299,64 @@ internal sealed class PvpPacketHistory
     internal void Reset()
     {
         lock (sync) { lastReal = lastSynthetic = null; realCount = syntheticCount = 0; }
+    }
+}
+
+internal sealed class PvpPacketSequencer
+{
+    private bool initialized;
+    private ushort lastSent;
+
+    internal ushort Next(ushort gameLastUsed)
+    {
+        var baseline = gameLastUsed;
+        if (initialized && unchecked((short)(gameLastUsed - lastSent)) <= 0) baseline = lastSent;
+        lastSent = PvpPacketRules.NextSequence(baseline);
+        initialized = true;
+        return lastSent;
+    }
+
+    internal void Reset()
+    {
+        initialized = false;
+        lastSent = 0;
+    }
+}
+
+internal sealed class PvpPacketSubmitGate
+{
+    internal const int AnimationLockMs = 600, DefaultInFlightMs = 1000;
+    private long animationLockUntil;
+    private readonly Dictionary<uint, long> inFlight = [];
+
+    internal bool IsAnimationLocked(long now) => now < animationLockUntil;
+
+    internal bool IsActionInFlight(uint actionId, long now)
+    {
+        if (!inFlight.TryGetValue(actionId, out var until)) return false;
+        if (now < until) return true;
+        inFlight.Remove(actionId);
+        return false;
+    }
+
+    internal void RecordSubmitted(uint actionId, long now, int inFlightMs = DefaultInFlightMs)
+    {
+        animationLockUntil = Math.Max(animationLockUntil, now + AnimationLockMs);
+        inFlight[actionId] = now + Math.Clamp(inFlightMs, AnimationLockMs, 2000);
+        if (inFlight.Count > 32) Prune(now);
+    }
+
+    internal void ConfirmAction(uint actionId) => inFlight.Remove(actionId);
+
+    internal void Reset()
+    {
+        animationLockUntil = 0;
+        inFlight.Clear();
+    }
+
+    private void Prune(long now)
+    {
+        foreach (var key in new List<uint>(inFlight.Keys))
+            if (inFlight[key] <= now) inFlight.Remove(key);
     }
 }
