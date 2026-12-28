@@ -14,7 +14,9 @@ Use `/ktb pvp help` for commands. The PvP panel groups job rotations, target sel
 
 The radar supports world, area map, minimap, and Crystalline Conflict overlays. Frontline scores and objective timers depend on visible game data. Machinist plans account for shields, buffs, cooldowns, and estimated impact times. Select a training dummy at the Wolves' Den Pier to practice.
 
-Local PvP backups include Machinist settings, macros, and player lists. Restored profiles stay paused until resumed.
+Experimental movement, targeting, and network modules are off by default. Optional zone diagnostics store the first 32 bytes of each outgoing packet and metadata in the local `PvP/PacketLogs` directory. Treat these logs as private.
+
+Local PvP backups include Machinist settings, experimental options, macros, and player lists. The restore preview flags enabled experimental modules. Restored profiles stay paused until resumed.
 
 ## Development
 

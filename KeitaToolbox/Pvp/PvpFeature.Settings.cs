@@ -96,6 +96,7 @@ internal sealed unsafe partial class PvpFeature
                                 ImGui.Spacing();
                                 battlefield(scale);
                                 break;
+                            case PvpPage.Experimental: DrawExperimentalSettings(); break;
                         }
                         ImGui.Dummy(new Vector2(0, 12 * scale));
                     }
@@ -198,6 +199,7 @@ internal sealed unsafe partial class PvpFeature
             PvpPage.Radar => d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons,
             PvpPage.Focus => d.Focus || d.Custom,
             PvpPage.Battlefield => d.Timer || d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor,
+            PvpPage.Experimental => c.Experimental.Active,
             _ => false,
         };
     }

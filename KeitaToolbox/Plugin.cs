@@ -171,7 +171,7 @@ public sealed partial class Plugin : IDalamudPlugin
             () => new MachinistTriggerFeature(OpenMachinistSettings));
         pvpFeature = CreateFeature(
             "PvP tools",
-            () => new PvpFeature(machinistTriggerFeature, treasureForecastFeature, OpenPvpSettings));
+            () => new PvpFeature(machinistTriggerFeature, treasureForecastFeature, advancedToolsFeature, OpenPvpSettings));
         mapGearsetFeature = CreateFeature(
             "automatic map gearset switch",
             () => new MapGearsetFeature());

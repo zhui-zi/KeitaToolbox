@@ -20,6 +20,7 @@ public sealed class PvpSettings
     public PvpRotationSettings Rotation = new();
     public PvpDisplay Display = new();
     public PvpAssist Assist = new();
+    public PvpExperimentalSettings Experimental = new();
 
     internal static float Clamp(float value, float min, float max, float fallback)
         => float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
@@ -35,6 +36,7 @@ public sealed class PvpSettings
         Rotation ??= new();
         Display ??= new();
         Assist ??= new();
+        Experimental ??= new();
         Marks.Normalize();
         Limit.Normalize();
         Survival.Normalize();
@@ -43,6 +45,7 @@ public sealed class PvpSettings
         Rotation.Normalize();
         Display.Normalize();
         Assist.Normalize();
+        Experimental.Normalize();
     }
 }
 

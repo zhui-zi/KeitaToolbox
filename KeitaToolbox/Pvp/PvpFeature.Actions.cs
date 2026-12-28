@@ -181,7 +181,7 @@ internal sealed unsafe partial class PvpFeature
             var local = Plugin.ObjectTable.LocalPlayer;
             if (local == null || local.Address == 0 || target.Enemy != IsEnemy(actor) && !training) return false;
             if (!ActionManager.CanUseActionOnTarget(id, (NativeObject*)actor.Address) ||
-                ActionManager.GetActionInRangeOrLoS(id, (NativeObject*)local.Address, (NativeObject*)actor.Address) != 0) return false;
+                CheckNativeRange(id, (NativeObject*)local.Address, (NativeObject*)actor.Address) != 0) return false;
         }
         return manager->GetActionStatus(ActionType.Action, id, actor.GameObjectId) == 0;
     }
@@ -345,11 +345,13 @@ internal sealed unsafe partial class PvpFeature
         submitting = true;
         try
         {
-            accepted = move.Point is { } point
-                ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
-                : manager->UseAction(ActionType.Action, move.Action, id);
+            accepted = TrySendExperimentalAutomated(move.Action, id, move.Point, out var packetSent) ? packetSent :
+                move.Point is { } point
+                    ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
+                    : manager->UseAction(ActionType.Action, move.Action, id);
         }
         finally { submitting = false; }
+        ObserveAcceptedAction(accepted, move.Action, ActionType.Action, combat.Now);
         nextAction = combat.Now + (accepted ? 150 : 80);
         if (move.Mirror) MirrorResult(accepted);
         if (!accepted)

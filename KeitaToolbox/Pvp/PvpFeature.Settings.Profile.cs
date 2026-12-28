@@ -63,6 +63,9 @@ internal sealed unsafe partial class PvpFeature
             var macros = new[] { alerts.Dancer, alerts.Knight, alerts.Rear }.Count(a => a.Send);
             Plugin.DrawColoredWrapped(warning, $"将用{pendingProfileName}替换当前 PvP 和机工连招设置。恢复后保持暂停。");
             Hint($"循环{ModeName(restored.Rotation.Mode)}    机工连招{(preview.Machinist.Enabled ? "开启" : "关闭")}    启用的预警宏 {macros} 条");
+            if (restored.Experimental.Active || restored.Experimental.Dash.Enabled)
+                Plugin.DrawColoredWrapped(warning, "备份中已开启实验模块。恢复运行前请核对移动、目标和网络设置。");
+            else Hint("备份中的实验模块均已关闭。");
             if (ImGui.Button("确认替换"))
             {
                 Plugin.Config.Pvp = restored;
