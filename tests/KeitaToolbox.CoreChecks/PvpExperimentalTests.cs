@@ -73,6 +73,8 @@ public sealed class PvpExperimentalTests
         p.Experimental.ZoneCapture.Enabled = true;
         var profile = new PvpProfile(p, new MachinistTriggerSettings());
         var loaded = PvpProfile.Parse(profile.ToJson()).Pvp;
+        Assert.IsTrue(loaded.Paused);
+        Assert.IsTrue(loaded.Experimental.Active);
         Assert.IsTrue(loaded.Experimental.SpeedEnabled);
         Assert.AreEqual(1.75f, loaded.Experimental.SpeedFactor);
         Assert.IsTrue(loaded.Experimental.Dash.Enabled);

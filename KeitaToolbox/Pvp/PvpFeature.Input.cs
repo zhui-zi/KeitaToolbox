@@ -74,7 +74,7 @@ internal sealed unsafe partial class PvpFeature
             inputError = true;
         }
         var accepted = original(manager, type, id, targetId, extra, mode, combo, area);
-        if (accepted) ObserveExperimentalAction(id, type, Environment.TickCount64);
+        ObserveAcceptedAction(accepted, id, type, Environment.TickCount64);
         return accepted;
     }
 

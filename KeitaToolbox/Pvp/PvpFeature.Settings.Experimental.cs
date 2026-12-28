@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Objects.SubKinds;
@@ -55,8 +56,7 @@ internal sealed unsafe partial class PvpFeature
         {
             Decimal("冲天期间移速倍率", ref e.DragoonMultiplier, 1, 3, "%.2f 倍");
             Hint("仅在本人为龙骑士且持有冲天状态 3180 时生效；状态结束、死亡、切图或全局暂停时停止加成。");
-            if (advancedTools == null || !advancedTools.PvPSpeedHookAvailable)
-                Plugin.DrawColoredWrapped(warning, "游戏当前版本没有可用的移速读取接口。");
+            DrawExperimentalSpeedWarning();
         }
 
         Section("自身移速倍率");
@@ -65,9 +65,16 @@ internal sealed unsafe partial class PvpFeature
         {
             Decimal("移速倍率", ref e.SpeedFactor, 1, 3, "%.2f 倍");
             Hint("只调整本人移速；切图、死亡或全局暂停时取消。与冲天加速或高级工具的移速同时启用时取较高倍率，不叠加。");
-            if (advancedTools == null || !advancedTools.PvPSpeedHookAvailable)
-                Plugin.DrawColoredWrapped(warning, "游戏当前版本没有可用的移速读取接口。");
+            DrawExperimentalSpeedWarning();
         }
+    }
+
+    private void DrawExperimentalSpeedWarning()
+    {
+        if (advancedTools == null || !advancedTools.PvPSpeedHookAvailable)
+            Plugin.DrawColoredWrapped(warning, "游戏当前版本没有可用的移速读取接口。");
+        else if (experimentalSpeedOffset == 0 && nextExperimentalSpeedOffsetScan != 0)
+            Plugin.DrawColoredWrapped(warning, "无法确认当前版本的移速数据位置，已停用移速调整。");
     }
 
     private void DrawExperimentalMovement(PvpExperimentalSettings e)
@@ -161,8 +168,11 @@ internal sealed unsafe partial class PvpFeature
                 p.PacketLengthOverride = (uint)Math.Clamp(declared, 0, 1024);
                 edited = true;
             }
-            Hint("自动长度写入 56 字节，目标 ID 位于偏移 48。若抓到的真实包长度字段不同，可用上方数值校准；发包失败时继续使用原生 ActionManager。");
-            var state = EvaluateExperimentalPacket(p.LastActionId, false, false);
+            if (!PvpPacketRules.IsSafeLength(p.PacketLengthOverride))
+                Plugin.DrawColoredWrapped(warning, "长度字段过短，已停止发送。请检查设置。");
+            if (experimentalSamples?.Failure is { } sampleError && p.CaptureRealPackets)
+                Plugin.DrawColoredWrapped(warning, $"样本抓取不可用（{sampleError.GetType().Name}）。");
+            var state = EvaluateExperimentalPacket(0, false, checkAction: false);
             Plugin.DrawWrapped($"当前状态：{StateText(state)}" +
                 (experimentalPacketError.Length > 0 ? $"（{experimentalPacketError}）" : ""));
 
@@ -256,21 +266,23 @@ internal sealed unsafe partial class PvpFeature
             Hint("只观察，不拦截或修改包。每行依次记录时间、区域、opcode、参数字段和原始包前 32 字节十六进制。上限 200000 个包。");
             if (Plugin.ClientState.TerritoryType != 1359 && !z.AllTerritories)
                 Hint("当前区域不在抓取范围；开启「所有区域都抓取」可在当前区域记录。");
-            if (experimentalZoneFaulted)
-                Plugin.DrawColoredWrapped(warning, "抓取已因异常停止，关闭再重新勾选启用可恢复。" +
-                    (experimentalZoneError.Length > 0 ? $"（{experimentalZoneError}）" : ""));
+            var log = experimentalZoneLog.Snapshot();
+            if (log.Failure != null)
+                Plugin.DrawColoredWrapped(warning, $"抓取已因异常停止，关闭再重新勾选启用可恢复（{log.Failure.GetType().Name}）。");
+            else if (log.Count >= MaximumZoneCapturePackets)
+                Hint("已达到抓取上限，重置计数或换新文件后继续。");
             else
             {
-                var mode = experimentalZoneHook != null ? "ZoneClient.SendPacket 钩子" :
-                    experimentalZoneFallbackRegistered ? "OmenTools 预发送观察" : "等待初始化";
-                Plugin.DrawWrapped($"捕获通道：{mode} · 已抓包数：{experimentalZoneCount}");
-                if (experimentalZoneError.Length > 0)
-                    Plugin.DrawColoredWrapped(warning, $"抓取通道问题：{experimentalZoneError}");
+                var mode = !experimentalZoneHookFailed && experimentalZoneHook is { IsEnabled: true } ? "ZoneClient.SendPacket 钩子" :
+                    experimentalZoneFallback is { Active: true } ? "OmenTools 预发送观察" : "等待初始化";
+                Plugin.DrawWrapped($"捕获通道：{mode} · 已抓包数：{log.Count}");
+                if (experimentalZoneFallback?.Failure is { } zoneError)
+                    Plugin.DrawColoredWrapped(warning, $"抓取通道问题：{zoneError.GetType().Name}");
             }
-            Plugin.DrawWrapped("日志文件：" + (experimentalZonePath.Length > 0 ? experimentalZonePath : "首次收到包时创建"));
-            if (ImGui.SmallButton("重置计数")) experimentalZoneCount = 0;
+            Plugin.DrawWrapped("日志文件：" + (log.Path.Length > 0 ? Path.Combine(ZoneLogDirectory, log.Path) : "首次收到包时创建"));
+            if (ImGui.SmallButton("重置计数")) experimentalZoneLog.Reset(newFile: false);
             ImGui.SameLine();
-            if (ImGui.SmallButton("换新文件")) StartNewExperimentalZoneFile();
+            if (ImGui.SmallButton("换新文件")) experimentalZoneLog.Reset(newFile: true);
         }
     }
 

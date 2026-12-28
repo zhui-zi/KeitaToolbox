@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -8,7 +7,6 @@ using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Application.Network;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
-using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using OmenTools.Info.Game.Packets.Abstractions;
 using OmenTools.Info.Game.Packets.Upstream;
 using OmenTools.OmenService;
@@ -19,7 +17,9 @@ namespace KeitaToolbox;
 internal sealed unsafe partial class PvpFeature
 {
     private const long MaximumZoneCapturePackets = 200000;
-    private delegate bool ExperimentalZoneSendPacketDelegate(ZoneClient* client, nint packet, uint a3, uint a4, bool priority);
+    [return: MarshalAs(UnmanagedType.U1)]
+    private delegate bool ExperimentalZoneSendPacketDelegate(ZoneClient* client, nint packet, uint a3, uint a4,
+        [MarshalAs(UnmanagedType.U1)] bool priority);
 
     [StructLayout(LayoutKind.Explicit, Size = (int)PvpPacketRules.MaximumLengthOverride)]
     private struct ExperimentalPacketBuffer : IUpstreamPacket
@@ -33,119 +33,82 @@ internal sealed unsafe partial class PvpFeature
     }
 
     private readonly PvpPacketHistory experimentalPacketHistory = new();
-    private GamePacketManager.PreSendPacketDelegate? experimentalSampleReceiver, experimentalZoneFallbackReceiver;
-    private bool experimentalSampleRegistered, experimentalZoneFallbackRegistered;
+    private PvpObservationSubscription? experimentalSamples, experimentalZoneFallback;
     private Hook<ExperimentalZoneSendPacketDelegate>? experimentalZoneHook;
-    private bool experimentalZoneHookAttempted, experimentalZoneFaulted;
-    private string experimentalPacketError = "", experimentalZoneError = "";
-    private long nextExperimentalZoneFallbackRetry;
-    private StreamWriter? experimentalZoneWriter;
-    private string experimentalZonePath = "";
-    private long experimentalZoneCount;
-    private PvpPacketState experimentalLastPacketState = PvpPacketState.Disabled;
+    private bool experimentalZoneHookAttempted;
+    private volatile bool experimentalZoneHookFailed;
+    private volatile string experimentalPacketError = "";
+    private Exception? reportedZoneFailure;
+    private readonly PvpZoneLog experimentalZoneLog = CreateExperimentalZoneLog();
 
-    private void UpdateExperimentalPacketRuntime(long now, bool blocked)
+    private static string ZoneLogDirectory => Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "PvP", "PacketLogs");
+
+    private static PvpZoneLog CreateExperimentalZoneLog()
+    {
+        var directory = ZoneLogDirectory;
+        return new PvpZoneLog(fileName =>
+        {
+            Directory.CreateDirectory(directory);
+            return new StreamWriter(new FileStream(Path.Combine(directory, fileName), FileMode.Append,
+                FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
+        }, MaximumZoneCapturePackets);
+    }
+
+    private static PvpObservationSubscription ObservePackets(GamePacketManager.PreSendPacketDelegate handler) =>
+        new(() => GamePacketManager.Instance().RegPreSendPacket(handler), () => GamePacketManager.Instance().Unreg(handler));
+
+    private void UpdateExperimentalPacketRuntime(long now, bool blocked, bool alive)
     {
         var cfg = Config.Experimental.Packet;
-        var wantSamples = !blocked && cfg.Enabled && cfg.CaptureRealPackets;
-        ReconcileExperimentalSampleCapture(wantSamples, now);
+        var wantSamples = !blocked && alive && cfg.Enabled && cfg.CaptureRealPackets;
+        if (wantSamples) experimentalSamples ??= ObservePackets(OnExperimentalPacketPreSend);
+        if (experimentalSamples?.Set(wantSamples, now) is { } sampleError)
+            Plugin.Log.Warning(sampleError, "PvP sample observation could not change state.");
 
         var zone = Config.Experimental.ZoneCapture;
-        if (!zone.Enabled)
-        {
-            experimentalZoneFaulted = false;
-            experimentalZoneError = "";
-        }
-        var wantZone = !blocked && zone.Enabled && !experimentalZoneFaulted &&
-                       (zone.AllTerritories || Plugin.ClientState.TerritoryType == 1359) &&
-                       experimentalZoneCount < MaximumZoneCapturePackets;
-        if (wantZone) EnsureExperimentalZoneCapture(now);
-        SetExperimentalZoneCaptureEnabled(wantZone);
-        if (!wantZone) CloseExperimentalZoneWriter();
-        if (blocked) experimentalLastPacketState = PvpPacketState.Disabled;
+        var territoryId = Plugin.ClientState.TerritoryType;
+        var allowed = !blocked && (alive || experimentalZoneLog.Active) && (zone.AllTerritories || territoryId == 1359);
+        var wantZone = experimentalZoneLog.Update(zone.Enabled, allowed, territoryId);
+        if (wantZone) EnsureExperimentalZoneCapture();
+        SetExperimentalZoneCaptureEnabled(wantZone, now);
+        var failure = experimentalZoneLog.Snapshot().Failure;
+        if (failure != null && failure != reportedZoneFailure)
+            Plugin.Log.Error(failure, "Zone packet capture stopped after an error.");
+        reportedZoneFailure = failure;
     }
 
     private void DisposeExperimentalPacketRuntime()
     {
-        UnregisterExperimentalSampleCapture();
-        UnregisterExperimentalZoneFallback();
-        DisposeExperimentalHook(ref experimentalZoneHook);
-        experimentalZoneHookAttempted = false;
-        CloseExperimentalZoneWriter();
+        experimentalZoneLog.Dispose();
+        var now = Environment.TickCount64;
+        if (experimentalSamples?.Set(false, now, force: true) is { } sampleError)
+            Plugin.Log.Warning(sampleError, "PvP sample observation could not detach.");
+        if (experimentalZoneFallback?.Set(false, now, force: true) is { } zoneError)
+            Plugin.Log.Warning(zoneError, "Zone observation could not detach.");
+        if (!experimentalZoneHookFailed) DisposeExperimentalHook(experimentalZoneHook);
         experimentalPacketHistory.Reset();
-        experimentalSampleReceiver = experimentalZoneFallbackReceiver = null;
     }
 
-    private void ReconcileExperimentalSampleCapture(bool want, long now)
+    private void EnsureExperimentalZoneCapture()
     {
-        if (want && !experimentalSampleRegistered)
-        {
-            try
-            {
-                experimentalSampleReceiver ??= OnExperimentalPacketPreSend;
-                experimentalSampleRegistered = GamePacketManager.Instance().RegPreSendPacket(experimentalSampleReceiver);
-                if (experimentalSampleRegistered) experimentalPacketError = "";
-            }
-            catch (Exception ex)
-            {
-                experimentalPacketError = ex.GetType().Name;
-                Plugin.Log.Warning(ex, "PvP real packet sample capture is unavailable.");
-            }
-        }
-        else if (!want) UnregisterExperimentalSampleCapture();
-    }
-
-    private void UnregisterExperimentalSampleCapture()
-    {
-        if (!experimentalSampleRegistered) return;
+        if (experimentalZoneHookAttempted) return;
+        experimentalZoneHookAttempted = true;
         try
         {
-            if (experimentalSampleReceiver != null) GamePacketManager.Instance().Unreg(experimentalSampleReceiver);
+            var address = (nint)ZoneClient.MemberFunctionPointers.SendPacket;
+            if (address == 0) throw new InvalidOperationException("ZoneClient.SendPacket address unavailable.");
+            experimentalZoneHook = Plugin.Interop.HookFromAddress<ExperimentalZoneSendPacketDelegate>(address, OnExperimentalZoneSendPacket);
         }
-        catch (Exception) { }
-        experimentalSampleRegistered = false;
-    }
-
-    private void EnsureExperimentalZoneCapture(long now)
-    {
-        if (experimentalZoneHook != null || experimentalZoneFallbackRegistered) return;
-        if (!experimentalZoneHookAttempted)
+        catch (Exception ex)
         {
-            experimentalZoneHookAttempted = true;
-            try
-            {
-                var address = (nint)ZoneClient.MemberFunctionPointers.SendPacket;
-                if (address == 0) throw new InvalidOperationException("ZoneClient.SendPacket address unavailable.");
-                experimentalZoneHook = Plugin.Interop.HookFromAddress<ExperimentalZoneSendPacketDelegate>(address, OnExperimentalZoneSendPacket);
-                experimentalZoneError = "";
-                return;
-            }
-            catch (Exception ex)
-            {
-                experimentalZoneError = ex.GetType().Name;
-                Plugin.Log.Warning(ex, "Direct zone packet capture hook unavailable; using OmenTools pre-send observation.");
-            }
-        }
-        if (experimentalZoneHook == null && now >= nextExperimentalZoneFallbackRetry)
-        {
-            nextExperimentalZoneFallbackRetry = now + 30000;
-            try
-            {
-                experimentalZoneFallbackReceiver ??= OnExperimentalZoneFallbackPreSend;
-                experimentalZoneFallbackRegistered = GamePacketManager.Instance().RegPreSendPacket(experimentalZoneFallbackReceiver);
-                if (experimentalZoneFallbackRegistered) experimentalZoneError = "";
-            }
-            catch (Exception ex)
-            {
-                experimentalZoneError = ex.GetType().Name;
-                Plugin.Log.Warning(ex, "Zone packet capture observation is unavailable.");
-            }
+            experimentalZoneHookFailed = true;
+            Plugin.Log.Warning(ex, "Direct zone packet observation unavailable.");
         }
     }
 
-    private void SetExperimentalZoneCaptureEnabled(bool enabled)
+    private void SetExperimentalZoneCaptureEnabled(bool enabled, long now)
     {
-        if (experimentalZoneHook != null)
+        if (experimentalZoneHook != null && !experimentalZoneHookFailed)
         {
             try
             {
@@ -154,50 +117,35 @@ internal sealed unsafe partial class PvpFeature
             }
             catch (Exception ex)
             {
-                DisposeExperimentalHook(ref experimentalZoneHook);
-                experimentalZoneError = ex.GetType().Name;
-                Plugin.Log.Warning(ex, "Direct zone packet capture hook failed; using OmenTools pre-send observation.");
+                experimentalZoneHookFailed = true;
+                DisposeExperimentalHook(experimentalZoneHook);
+                Plugin.Log.Warning(ex, "Direct zone packet observation could not change state.");
             }
         }
-    }
-
-    private void UnregisterExperimentalZoneFallback()
-    {
-        if (!experimentalZoneFallbackRegistered) return;
-        try
-        {
-            if (experimentalZoneFallbackReceiver != null)
-                GamePacketManager.Instance().Unreg(experimentalZoneFallbackReceiver);
-        }
-        catch (Exception) { }
-        experimentalZoneFallbackRegistered = false;
+        var fallback = enabled && experimentalZoneHookFailed;
+        if (fallback) experimentalZoneFallback ??= ObservePackets(OnExperimentalZoneFallbackPreSend);
+        if (experimentalZoneFallback?.Set(fallback, now) is { } error)
+            Plugin.Log.Warning(error, "Zone fallback observation could not change state.");
     }
 
     private bool OnExperimentalZoneSendPacket(ZoneClient* client, nint packet, uint a3, uint a4, bool priority)
     {
-        try
-        {
-            if (ExperimentalZoneCaptureWanted()) CaptureExperimentalZonePacket(packet, a3, a4, priority, null);
-        }
-        catch (Exception ex) { FaultExperimentalZone(ex); }
-        return experimentalZoneHook!.Original(client, packet, a3, a4, priority);
+        var original = experimentalZoneHook!.OriginalDisposeSafe;
+        if (!experimentalZoneHookFailed) CaptureExperimentalZonePacket(packet, a3, a4, priority, null);
+        return original(client, packet, a3, a4, priority);
     }
 
     private void OnExperimentalZoneFallbackPreSend(ref bool isPrevented, int opcode, ref nint packet, ref bool isPrioritize)
     {
-        try
-        {
-            if (ExperimentalZoneCaptureWanted()) CaptureExperimentalZonePacket(packet, 0, 0, isPrioritize, opcode);
-        }
-        catch (Exception ex) { FaultExperimentalZone(ex); }
+        if (experimentalZoneFallback is { Active: true })
+            CaptureExperimentalZonePacket(packet, 0, 0, isPrioritize, opcode);
     }
 
     private void OnExperimentalPacketPreSend(ref bool isPrevented, int opcode, ref nint packet, ref bool isPrioritize)
     {
         try
         {
-            var cfg = Config.Experimental.Packet;
-            if (!cfg.Enabled || !cfg.CaptureRealPackets || ExperimentalBlocked || packet == 0) return;
+            if (experimentalSamples is not { Active: true } || packet == 0) return;
             var location = opcode == UpstreamOpcode.UseActionLocationOpcode;
             if (opcode != UpstreamOpcode.UseActionOpcode && !location) return;
             var bytes = new ReadOnlySpan<byte>((void*)packet, PvpPacketRules.SampleBytes);
@@ -210,74 +158,15 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private bool ExperimentalZoneCaptureWanted()
-    {
-        var cfg = Config.Experimental.ZoneCapture;
-        return cfg.Enabled && !ExperimentalBlocked && !experimentalZoneFaulted &&
-               (cfg.AllTerritories || Plugin.ClientState.TerritoryType == 1359) &&
-               experimentalZoneCount < MaximumZoneCapturePackets;
-    }
-
     private void CaptureExperimentalZonePacket(nint packet, uint a3, uint a4, bool priority, int? opcode)
     {
-        if (packet == 0 || !ExperimentalZoneCaptureWanted()) return;
-        var buffer = new byte[PvpPacketRules.ZoneDumpBytes];
-        Marshal.Copy(packet, buffer, 0, buffer.Length);
-        ReadOnlySpan<byte> bytes = buffer;
-        var op = opcode ?? PvpPacketRules.ReadZoneOpcode(bytes);
-        var line = PvpPacketRules.FormatZoneLine(DateTime.Now, Plugin.ClientState.TerritoryType, op, bytes, a3, a4, priority);
-        var writer = EnsureExperimentalZoneWriter();
-        if (writer == null) return;
-        writer.WriteLine(line);
-        experimentalZoneCount++;
-        if (experimentalZoneCount >= MaximumZoneCapturePackets) CloseExperimentalZoneWriter();
-    }
-
-    private StreamWriter? EnsureExperimentalZoneWriter()
-    {
-        if (experimentalZoneWriter != null) return experimentalZoneWriter;
+        if (packet == 0 || !experimentalZoneLog.Active) return;
         try
         {
-            var directory = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "PvP", "PacketLogs");
-            Directory.CreateDirectory(directory);
-            if (experimentalZonePath.Length == 0)
-                experimentalZonePath = Path.Combine(directory, $"zone-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Environment.ProcessId}.log");
-            var mode = File.Exists(experimentalZonePath) ? FileMode.Append : FileMode.CreateNew;
-            experimentalZoneWriter = new StreamWriter(new FileStream(experimentalZonePath, mode, FileAccess.Write, FileShare.Read),
-                new UTF8Encoding(false)) { AutoFlush = true };
-            return experimentalZoneWriter;
+            var header = new ReadOnlySpan<byte>((void*)packet, PvpPacketRules.ZoneDumpBytes);
+            experimentalZoneLog.Record(header, a3, a4, priority, opcode);
         }
-        catch (Exception ex)
-        {
-            FaultExperimentalZone(ex);
-            return null;
-        }
-    }
-
-    private void CloseExperimentalZoneWriter()
-    {
-        try { experimentalZoneWriter?.Dispose(); } catch (Exception) { }
-        experimentalZoneWriter = null;
-    }
-
-    private void FaultExperimentalZone(Exception ex)
-    {
-        if (!experimentalZoneFaulted)
-        {
-            experimentalZoneError = ex.GetType().Name;
-            Plugin.Log.Error(ex, "Zone packet capture stopped after an error.");
-        }
-        experimentalZoneFaulted = true;
-        CloseExperimentalZoneWriter();
-        try { if (experimentalZoneHook is { IsEnabled: true }) experimentalZoneHook.Disable(); } catch (Exception) { }
-        UnregisterExperimentalZoneFallback();
-    }
-
-    private void StartNewExperimentalZoneFile()
-    {
-        CloseExperimentalZoneWriter();
-        experimentalZonePath = "";
-        experimentalZoneCount = 0;
+        catch (Exception ex) { experimentalZoneLog.Fault(ex); }
     }
 
     private bool ExperimentalActionValid(uint actionId)
@@ -318,9 +207,10 @@ internal sealed unsafe partial class PvpFeature
     {
         var cfg = Config.Experimental.Packet;
         if (ExperimentalBlocked) return PvpPacketState.Disabled;
+        if (cfg.Enabled && !PvpPacketRules.IsSafeLength(cfg.PacketLengthOverride)) return PvpPacketState.InvalidLength;
         TryExperimentalOpcodes(location, out var opcode);
         return PvpPacketRules.Evaluate(cfg.Enabled, ExperimentalInGame(), !checkAction || ExperimentalActionValid(actionId),
-            cfg.Blacklist.Contains(actionId), opcode, ExperimentalNetworkReady());
+            checkAction && cfg.Blacklist.Contains(actionId), opcode, ExperimentalNetworkReady());
     }
 
     private bool SendExperimentalPacket(uint actionId, ulong targetId, Vector3? location, out PvpPacketState state)
@@ -328,7 +218,6 @@ internal sealed unsafe partial class PvpFeature
         var cfg = Config.Experimental.Packet;
         var isLocation = location.HasValue;
         state = EvaluateExperimentalPacket(actionId, isLocation);
-        experimentalLastPacketState = state;
         if (state != PvpPacketState.Ready) return false;
         try
         {
@@ -358,7 +247,7 @@ internal sealed unsafe partial class PvpFeature
         catch (Exception ex)
         {
             experimentalPacketError = ex.GetType().Name;
-            experimentalLastPacketState = state = PvpPacketState.NetworkUnready;
+            state = PvpPacketState.NetworkUnready;
             Plugin.Log.Warning(ex, "PvP forged action packet failed; the action was not considered submitted.");
             return false;
         }
@@ -410,6 +299,7 @@ internal sealed unsafe partial class PvpFeature
     private static string StateText(PvpPacketState state) => state switch
     {
         PvpPacketState.Ready => "可发包",
+        PvpPacketState.InvalidLength => "长度设置过小或超出上限，已阻止发送",
         PvpPacketState.InvalidAction => "动作 ID 无效或不是 PvP 技能",
         PvpPacketState.Blacklisted => "该技能在发包黑名单中，已回退游戏原生释放链路",
         PvpPacketState.Disabled => "发包模块未启用或已暂停",

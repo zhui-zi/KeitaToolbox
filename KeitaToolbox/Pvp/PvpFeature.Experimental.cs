@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -30,6 +29,7 @@ internal sealed unsafe partial class PvpFeature
     private const string TargetBlockedSignature = "75 ?? B8 ?? ?? ?? ?? EB ?? 41 81 FE";
 
     private delegate uint ExperimentalActionRangeDelegate(uint actionId, NativeObject* source, NativeObject* target);
+    [return: MarshalAs(UnmanagedType.U1)]
     private delegate bool ExperimentalBeaconLosDelegate(nint actionManager, nint beacon, Vector3* playerPosition);
     private delegate long ExperimentalRequirementsDelegate(nint actionManager, uint actionId, nint actionRow);
     private delegate float ExperimentalGetRadiusDelegate(nint gameObject, byte adjust);
@@ -50,7 +50,11 @@ internal sealed unsafe partial class PvpFeature
 
     private MovementInputController? experimentalDancerMover;
     private bool experimentalDancerMoverUnavailable;
-    private long nextExperimentalDancerMoverRetry;
+    private PvpRetry dancerRetry;
+    private volatile bool experimentalDisposed;
+    private bool observationError;
+    [ThreadStatic] private static bool checkingNativeRange;
+    [ThreadStatic] private static bool checkingRadius;
     private bool experimentalDancerPulsing, experimentalDancerHasObservation;
     private uint experimentalDancerActor;
     private Vector3 experimentalDancerOrigin, experimentalDancerForward;
@@ -60,7 +64,7 @@ internal sealed unsafe partial class PvpFeature
     private int experimentalDancerStarts;
     private string experimentalDancerStop = "None";
 
-    private bool ExperimentalBlocked => Config.Paused || matchEnded || scanFailures > 0 ||
+    private bool ExperimentalBlocked => experimentalDisposed || Config.Paused || matchEnded || scanFailures > 0 ||
         Config.PauseWithOtherPlugins && conflicts.Length != 0;
 
     private void UpdateExperimental(long now)
@@ -97,22 +101,23 @@ internal sealed unsafe partial class PvpFeature
 
         ReconcileExperimentalHooks(now, gateBlocked);
         UpdateExperimentalHideTargetRegistration(now, gateBlocked);
-        UpdateExperimentalPacketRuntime(now, gateBlocked);
+        UpdateExperimentalPacketRuntime(now, blocked || !loaded, alive);
     }
 
     private void DisposeExperimental()
     {
+        experimentalDisposed = true;
         StopExperimentalDancer("Canceled", Environment.TickCount64);
-        experimentalDancerMover?.Dispose();
-        experimentalDancerMover = null;
+        ReleaseExperimentalDancerMover();
         advancedTools?.SetPvpNativeRequests(false, 0, 1, false, false);
         DisposeExperimentalPacketRuntime();
         UnregisterExperimentalHideTarget();
-        DisposeExperimentalHook(ref experimentalRadiusHook);
-        DisposeExperimentalHook(ref experimentalRangeHook);
-        DisposeExperimentalHook(ref experimentalBeaconHook);
-        DisposeExperimentalHook(ref experimentalRequirementsHook);
-        try { experimentalTargetBlockedPatch?.Dispose(); } catch (Exception) { }
+        DisposeExperimentalHook(experimentalRadiusHook);
+        DisposeExperimentalHook(experimentalRangeHook);
+        DisposeExperimentalHook(experimentalBeaconHook);
+        DisposeExperimentalHook(experimentalRequirementsHook);
+        try { experimentalTargetBlockedPatch?.Dispose(); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "PvP native patch failed to detach."); }
         experimentalTargetBlockedPatch = null;
     }
 
@@ -137,7 +142,7 @@ internal sealed unsafe partial class PvpFeature
     {
         if (!experimentalDancerPulsing)
         {
-            if (experimentalDancerMover is { Enabled: true }) SetExperimentalDancerMover(false);
+            if (experimentalDancerMover != null) SetExperimentalDancerMover(false, now);
             return;
         }
         if (blocked || !Config.Experimental.Dancer.Enabled || !alive || player == null ||
@@ -179,9 +184,27 @@ internal sealed unsafe partial class PvpFeature
             StopExperimentalDancer("Canceled", now);
             return;
         }
-        experimentalDancerMover.DesiredPosition = experimentalDancerOrigin +
-            experimentalDancerForward * MathF.Max(0.1f, experimentalDancerTargetDistance);
-        SetExperimentalDancerMover(true);
+        SetExperimentalDancerMover(true, now);
+    }
+
+    private void ObserveAcceptedAction(bool accepted, uint actionId, ActionType type, long now)
+    {
+        if (experimentalDisposed) return;
+        var canObserve = false;
+        try
+        {
+            canObserve = PvpRuntimeSafety.CanObserve(accepted, submitting, Plugin.Framework.IsInFrameworkUpdateThread,
+                Plugin.Framework.IsFrameworkUnloading);
+            if (!canObserve) return;
+            ObserveExperimentalAction(actionId, type, now);
+            observationError = false;
+        }
+        catch (Exception ex)
+        {
+            if (canObserve) StopExperimentalDancer("Canceled", now);
+            if (!observationError) Plugin.Log.Warning(ex, "PvP action observation failed.");
+            observationError = true;
+        }
     }
 
     private void ObserveExperimentalAction(uint actionId, ActionType type, long now)
@@ -190,6 +213,7 @@ internal sealed unsafe partial class PvpFeature
             !Config.Experimental.Dancer.Enabled || ExperimentalBlocked || !inPvp ||
             Plugin.ObjectTable.LocalPlayer is not { Address: not 0, IsDead: false } player ||
             player.CurrentHp <= 0 || !Plugin.ClientState.IsPvPExcludingDen || InTransition) return;
+        if (experimentalDancerPulsing) StopExperimentalDancer("Canceled", now);
         if (!EnsureExperimentalDancerMover(now))
         {
             experimentalDancerHasObservation = true;
@@ -207,7 +231,6 @@ internal sealed unsafe partial class PvpFeature
             experimentalDancerStop = "InvalidData";
             return;
         }
-        if (experimentalDancerPulsing) StopExperimentalDancer("Canceled", now);
         experimentalDancerHasObservation = true;
         experimentalDancerActor = player.EntityId;
         experimentalDancerOrigin = position;
@@ -219,56 +242,70 @@ internal sealed unsafe partial class PvpFeature
         experimentalDancerTargetDistance = PvpSettings.Clamp(Config.Experimental.Dancer.TargetDistanceMeters,
             PvpDancerPulseRules.MinimumTargetDistance, PvpDancerPulseRules.MaximumTargetDistance,
             PvpDancerPulseRules.DefaultTargetDistance);
-        experimentalDancerStarts++;
         experimentalDancerStop = "None";
         experimentalDancerPulsing = true;
-        experimentalDancerMover!.DesiredPosition = experimentalDancerOrigin +
-            experimentalDancerForward * MathF.Max(0.1f, experimentalDancerTargetDistance);
-        SetExperimentalDancerMover(true);
+        SetExperimentalDancerMover(true, now);
+        if (experimentalDancerPulsing) experimentalDancerStarts++;
     }
 
     private bool EnsureExperimentalDancerMover(long now)
     {
         if (experimentalDancerMover != null) return true;
-        if (experimentalDancerMoverUnavailable || now < nextExperimentalDancerMoverRetry) return false;
+        if (!dancerRetry.Due(now)) return false;
         try
         {
-            experimentalDancerMover = new MovementInputController { IsAutoMove = true, Precision = 0.001f };
+            experimentalDancerMover = new MovementInputController();
+            experimentalDancerMover.IsAutoMove = true;
+            experimentalDancerMover.Precision = 0.001f;
             experimentalDancerMoverUnavailable = false;
+            dancerRetry.Reset();
             return true;
         }
         catch (Exception ex)
         {
-            experimentalDancerMoverUnavailable = true;
-            nextExperimentalDancerMoverRetry = now + 30000;
-            Plugin.Log.Warning(ex, "Dancer LB movement pulse is unavailable.");
+            FailExperimentalDancerMover(ex, now);
             return false;
         }
     }
 
-    private void SetExperimentalDancerMover(bool enabled)
+    private void SetExperimentalDancerMover(bool enabled, long now)
     {
+        if (experimentalDancerMover == null) return;
         try
         {
-            if (experimentalDancerMover != null && experimentalDancerMover.Enabled != enabled)
-                experimentalDancerMover.Enabled = enabled;
+            if (enabled)
+                experimentalDancerMover.DesiredPosition = experimentalDancerOrigin +
+                    experimentalDancerForward * MathF.Max(0.1f, experimentalDancerTargetDistance);
+            if (experimentalDancerMover.Enabled != enabled) experimentalDancerMover.Enabled = enabled;
         }
-        catch (Exception ex)
-        {
-            experimentalDancerMoverUnavailable = true;
-            experimentalDancerPulsing = false;
-            experimentalDancerStop = "RuntimeUnavailable";
-            Plugin.Log.Warning(ex, "Dancer LB movement pulse failed to toggle.");
-        }
+        catch (Exception ex) { FailExperimentalDancerMover(ex, now); }
+    }
+
+    private void FailExperimentalDancerMover(Exception ex, long now)
+    {
+        experimentalDancerMoverUnavailable = true;
+        experimentalDancerPulsing = false;
+        experimentalDancerStop = "RuntimeUnavailable";
+        dancerRetry.Failed(now);
+        ReleaseExperimentalDancerMover();
+        Plugin.Log.Warning(ex, "Dancer LB movement stopped after a controller error.");
+    }
+
+    private void ReleaseExperimentalDancerMover()
+    {
+        var controller = experimentalDancerMover;
+        experimentalDancerMover = null;
+        try { controller?.Dispose(); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Dancer LB movement controller failed to detach."); }
     }
 
     private void StopExperimentalDancer(string reason, long now)
     {
         if (!experimentalDancerPulsing) return;
         experimentalDancerPulsing = false;
-        SetExperimentalDancerMover(false);
         experimentalDancerStop = reason;
         experimentalDancerElapsedMs = Math.Max(0, now - experimentalDancerStartedAt);
+        SetExperimentalDancerMover(false, now);
     }
 
     private void ResetExperimentalDancerDiagnostics()
@@ -335,10 +372,22 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
+    // Reject ambiguous or non-code matches. Do not substitute a different address.
+    private static void RequireUniqueTextMatch(string signature, nint? expected = null)
+    {
+        var scanner = OmenTools.DService.Instance().SigScanner;
+        var matches = scanner.ScanAllText(signature, default).Take(2).ToArray();
+        var start = checked(scanner.Module.BaseAddress + (nint)scanner.TextSectionOffset);
+        if (!PvpRuntimeSafety.UniqueTextMatch(matches, start, scanner.TextSectionSize, signature.Split(' ').Length) ||
+            expected.HasValue && matches[0] != expected.Value)
+            throw new InvalidOperationException("Missing, ambiguous or inconsistent native code signature.");
+    }
+
     private void TryCreateExperimentalBeaconHook()
     {
         try
         {
+            RequireUniqueTextMatch(BeaconLosCheckSignature);
             experimentalBeaconHook = Plugin.Interop.HookFromSignature<ExperimentalBeaconLosDelegate>(BeaconLosCheckSignature, OnExperimentalBeaconLos);
             experimentalBeaconError = "";
         }
@@ -382,11 +431,11 @@ internal sealed unsafe partial class PvpFeature
         try
         {
             var patch = new MemoryPatch(TargetBlockedSignature, new byte?[] { 0xEB, null });
-            if (!patch.IsValid)
+            try { RequireUniqueTextMatch(TargetBlockedSignature, patch.Address); }
+            catch
             {
                 patch.Dispose();
-                experimentalTargetBlockedError = "SignatureNotFound";
-                return;
+                throw;
             }
             experimentalTargetBlockedPatch = patch;
             experimentalTargetBlockedError = "";
@@ -412,10 +461,19 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private static void DisposeExperimentalHook<T>(ref Hook<T>? hook) where T : Delegate
+    // In-flight detours still need the original delegate while the hook is being released.
+    private static void DisposeExperimentalHook<T>(Hook<T>? hook) where T : Delegate
     {
-        try { hook?.Dispose(); } catch (Exception) { }
-        hook = null;
+        try { hook?.Dispose(); }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "PvP experimental hook failed to detach."); }
+    }
+
+    internal static uint CheckNativeRange(uint actionId, NativeObject* source, NativeObject* target)
+    {
+        var previous = checkingNativeRange;
+        checkingNativeRange = true;
+        try { return ActionManager.GetActionInRangeOrLoS(actionId, source, target); }
+        finally { checkingNativeRange = previous; }
     }
 
     private bool ExperimentalAffectsPosition(uint actionId)
@@ -429,23 +487,25 @@ internal sealed unsafe partial class PvpFeature
 
     private uint OnExperimentalRangeAndLos(uint actionId, NativeObject* source, NativeObject* target)
     {
-        var original = experimentalRangeHook!.Original(actionId, source, target);
+        var original = experimentalRangeHook!.OriginalDisposeSafe(actionId, source, target);
         try
         {
             var dash = Config.Experimental.Dash;
-            if (!dash.Enabled || ExperimentalBlocked) return original;
-            return PvpExperimentalPolicy.ResolveRangeAndLos(original, actionId, ExperimentalAffectsPosition(actionId), dash);
+            if (checkingNativeRange || !dash.Enabled || ExperimentalBlocked ||
+                !Plugin.Framework.IsInFrameworkUpdateThread || Plugin.Framework.IsFrameworkUnloading) return original;
+            var inspect = dash.EnableAllActions && !dash.GlobalRangeBypass;
+            return PvpExperimentalPolicy.ResolveRangeAndLos(original, actionId, inspect && ExperimentalAffectsPosition(actionId), dash);
         }
         catch (Exception) { return original; }
     }
 
     private bool OnExperimentalBeaconLos(nint actionManager, nint beacon, Vector3* playerPosition)
     {
-        var original = experimentalBeaconHook!.Original(actionManager, beacon, playerPosition);
+        var original = experimentalBeaconHook!.OriginalDisposeSafe(actionManager, beacon, playerPosition);
         try
         {
             var dash = Config.Experimental.Dash;
-            if (!dash.Enabled || ExperimentalBlocked) return original;
+            if (checkingNativeRange || !dash.Enabled || ExperimentalBlocked) return original;
             return PvpExperimentalPolicy.BeaconWallsVisible(original, dash);
         }
         catch (Exception) { return original; }
@@ -453,26 +513,40 @@ internal sealed unsafe partial class PvpFeature
 
     private long OnExperimentalRequirements(nint actionManager, uint actionId, nint actionRow)
     {
-        var original = experimentalRequirementsHook!.Original(actionManager, actionId, actionRow);
+        var original = experimentalRequirementsHook!.OriginalDisposeSafe(actionManager, actionId, actionRow);
         try
         {
             var dash = Config.Experimental.Dash;
-            if (!dash.Enabled || ExperimentalBlocked) return original;
-            return PvpExperimentalPolicy.ResolveRequirements(original, actionId, ExperimentalAffectsPosition(actionId), dash);
+            if (checkingNativeRange || !dash.Enabled || ExperimentalBlocked ||
+                !Plugin.Framework.IsInFrameworkUpdateThread || Plugin.Framework.IsFrameworkUnloading) return original;
+            var inspect = dash.EnableAllActions && dash.UnlockUsability;
+            return PvpExperimentalPolicy.ResolveRequirements(original, actionId, inspect && ExperimentalAffectsPosition(actionId), dash);
         }
         catch (Exception) { return original; }
     }
 
     private float OnExperimentalGetRadius(nint gameObject, byte adjust)
     {
-        var original = experimentalRadiusHook!.Original(gameObject, adjust);
+        var original = experimentalRadiusHook!.OriginalDisposeSafe(gameObject, adjust);
         try
         {
             var cfg = Config.Experimental.Hitbox;
-            if (!cfg.Enabled || ExperimentalBlocked) return original;
-            var target = Plugin.Targets.Target;
-            var targetAddress = (nint)(target?.Address ?? 0);
-            bool? opponent = target is IBattleChara actor ? IsEnemy(actor) : null;
+            if (checkingNativeRange || checkingRadius || gameObject == 0 || !cfg.Enabled || cfg.HitboxAdjust <= 0 || ExperimentalBlocked ||
+                !Plugin.Framework.IsInFrameworkUpdateThread || Plugin.Framework.IsFrameworkUnloading) return original;
+            var system = TargetSystem.Instance();
+            if (system == null || (nint)system->Target != gameObject) return original;
+            var targetAddress = (nint)system->Target;
+            bool? opponent = null;
+            if (cfg.OnlyEnemies)
+            {
+                checkingRadius = true;
+                try
+                {
+                    if (Plugin.Targets.Target is not IBattleChara actor || actor.Address != gameObject) return original;
+                    opponent = IsEnemy(actor);
+                }
+                finally { checkingRadius = false; }
+            }
             var gate = PvpHitboxRules.IsScopeEligible(cfg.OnlyInPvP, Plugin.ClientState.IsPvP, cfg.OnlyEnemies, opponent);
             return PvpHitboxRules.ComputeRadius(original, gate, gameObject, targetAddress, cfg.HitboxAdjust);
         }
@@ -510,7 +584,9 @@ internal sealed unsafe partial class PvpFeature
     {
         try
         {
-            if (isPrevented || command != ExecuteCommandFlag.Target || !Config.Experimental.HideEnemyTarget ||
+            if (isPrevented || command != ExecuteCommandFlag.Target ||
+                !Plugin.Framework.IsInFrameworkUpdateThread || Plugin.Framework.IsFrameworkUnloading ||
+                !Config.Experimental.HideEnemyTarget ||
                 ExperimentalBlocked || !Plugin.ClientState.IsPvP || param1 is 0 or 0xE0000000 ||
                 Plugin.ObjectTable.LocalPlayer is not IPlayerCharacter { Address: not 0 } local ||
                 Plugin.ObjectTable.SearchById(param1) is not IPlayerCharacter { Address: not 0 } target ||
@@ -518,7 +594,7 @@ internal sealed unsafe partial class PvpFeature
             var system = TargetSystem.Instance();
             if (system == null) return;
             var previous = system->Target;
-            if (previous != null) system->PreviousTarget = previous;
+            if (previous != null && (nint)previous != target.Address) system->PreviousTarget = previous;
             system->Target = (NativeObject*)target.Address;
             system->TargetObjectId = target.GameObjectId;
             ((NativeCharacter*)local.Address)->SetTargetId(default);

@@ -97,7 +97,7 @@ public sealed class PvpZoneCaptureSettings
 
 internal enum PvpPacketState
 {
-    Ready, InvalidAction, Blacklisted, Disabled, NotInGame, OpcodeMissing, NetworkUnready,
+    Ready, InvalidAction, Blacklisted, Disabled, NotInGame, OpcodeMissing, NetworkUnready, InvalidLength,
 }
 
 internal readonly record struct PvpPacketSample(bool IsLocation, int Opcode, uint LengthField,
@@ -155,7 +155,7 @@ internal static class PvpExperimentalPolicy
 
 internal static class PvpDancerPulseRules
 {
-    internal const int MaximumWindowMs = 2000, NoProgressTimeoutMs = 250, PostWindowMs = 250;
+    internal const int MaximumWindowMs = 2000, NoProgressTimeoutMs = 250;
     internal const float DefaultTargetDistance = 0.1f, MinimumTargetDistance = 0.1f, MaximumTargetDistance = 5;
 
     internal static float ForwardProgress(Vector3 origin, Vector3 forward, Vector3 position)
@@ -187,7 +187,7 @@ internal static class PvpPacketRules
 {
     internal const int SampleBytes = 56, ZoneDumpBytes = 32;
     internal const uint MaximumLengthOverride = 1024, NoTargetId = 0xE0000000;
-    internal const int DeclaredLengthOffset = 8, ActionIdOffset = 32, ActionIdAlternativeOffset = 36,
+    internal const int DeclaredLengthOffset = 8, ActionIdOffset = 32,
         SequenceOffset = 38, RotationOffset = 40, TargetOffset = 48;
     private const byte ActionKind = 1;
 
@@ -203,8 +203,15 @@ internal static class PvpPacketRules
 
     internal static ushort EncodeRotation(float rotation) => (ushort)Math.Clamp((rotation + MathF.PI) * 10430.22f, 0f, 65535f);
 
-    internal static uint ResolveDeclaredLength(uint lengthOverride) =>
-        lengthOverride == 0 ? SampleBytes : Math.Min(lengthOverride, MaximumLengthOverride);
+    internal const uint MinimumLengthOverride = 48;
+    internal static bool IsSafeLength(uint lengthOverride) =>
+        lengthOverride is 0 or >= MinimumLengthOverride and <= MaximumLengthOverride;
+
+    internal static uint ResolveDeclaredLength(uint lengthOverride)
+    {
+        if (lengthOverride is > 0 and < MinimumLengthOverride) throw new ArgumentOutOfRangeException(nameof(lengthOverride));
+        return lengthOverride == 0 ? SampleBytes : Math.Min(lengthOverride, MaximumLengthOverride);
+    }
 
     internal static void BuildActionPacket(Span<byte> destination, int opcode, uint actionId, ulong targetId,
         float rotation, bool location, Vector3 point, ushort sequence, uint lengthOverride)
@@ -234,6 +241,7 @@ internal static class PvpPacketRules
     internal static PvpPacketSample ParseSample(ReadOnlySpan<byte> packet, bool isLocation, int opcode)
     {
         Span<byte> bytes = stackalloc byte[SampleBytes];
+        bytes.Clear();
         packet[..Math.Min(packet.Length, SampleBytes)].CopyTo(bytes);
         return new(isLocation, opcode, BinaryPrimitives.ReadUInt32LittleEndian(bytes[DeclaredLengthOffset..]),
             BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x20..]), BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x24..]),

@@ -373,7 +373,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         var id = (uint)skill;
         var target = (GameObject*)actor.Address;
         return ActionManager.CanUseActionOnTarget(id, target) &&
-               ActionManager.GetActionInRangeOrLoS(id, (GameObject*)player.Address, target) == 0 &&
+               PvpFeature.CheckNativeRange(id, (GameObject*)player.Address, target) == 0 &&
                manager->GetActionStatus(ActionType.Action, id, actor.GameObjectId, checkCooldown, checkCooldown) == 0;
     }
 
