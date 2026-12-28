@@ -22,7 +22,7 @@ public sealed partial class Plugin
             "魔法罐追踪提醒、地图标记、入岛与挖罐自动化、战斗辅助及货币兑换。"),
         SettingsPage.Pvp => (
             "PvP 与战场",
-            "战场点位提示与 PvP 区域远程交互。"),
+            "标记预警、选敌、职业技能、极限技、雷达与战场工具。"),
         SettingsPage.GoldSaucer => (
             "金碟游乐场",
             "孤树无援小游戏自动化与时尚品鉴助手。"),
@@ -246,6 +246,17 @@ public sealed partial class Plugin
     }
 
     private void DrawPvpPage(float scale)
+    {
+        if (pvpFeature != null)
+            pvpFeature.DrawSettings(scale, DrawBattlefieldSettings);
+        else
+        {
+            DrawBattlefieldSettings(scale);
+            machinistTriggerFeature?.DrawSettings();
+        }
+    }
+
+    private void DrawBattlefieldSettings(float scale)
     {
         if (voidAetherFeature == null)
             DrawBattlefieldFallbackSettings();
@@ -479,7 +490,7 @@ public sealed partial class Plugin
 
     private void DrawBattlefieldFallbackSettings()
     {
-        if (!ImGui.CollapsingHeader("PVP", ImGuiTreeNodeFlags.DefaultOpen))
+        if (!ImGui.CollapsingHeader("战场点位交互", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         if (advancedToolsFeature == null)

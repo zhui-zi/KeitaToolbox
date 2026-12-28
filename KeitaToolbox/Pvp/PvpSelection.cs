@@ -1,0 +1,254 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+
+namespace KeitaToolbox;
+
+internal static class PvpSelection
+{
+    internal static bool DefaultCandidate(PvpUnit e, PvpTargetSettings cfg, bool ignoreImmunity = false,
+        bool pierceGuard = false)
+        => e.Enemy && e.Available && (ignoreImmunity || (!cfg.ExcludeProtected || !e.Immune) &&
+            (pierceGuard || !cfg.SkipGuard || !e.Guard)) &&
+            (!cfg.FilterStop || e.MarkSlot is not (8 or 9)) && (!cfg.IgnoreOneHp || e.Hp != 1) &&
+            (!cfg.ScreenOnly || e.InView) && !cfg.ExcludedNames.Contains(e.Name, StringComparer.OrdinalIgnoreCase) &&
+            (!cfg.AvoidChiten || !e.Chiten) && (e.Player || e.Npc == 541 ||
+                cfg.IceA && e.Npc is >= 4822 and <= 4825 || cfg.IceB && e.Npc is >= 4826 and <= 4845);
+
+    internal static PvpUnit? Best(IReadOnlyList<PvpUnit> enemies, PvpTargetSettings cfg, uint current, float range,
+        bool filterHp, bool ignoreImmunity = false, Func<PvpUnit, bool>? filter = null, PvpUnit? viewer = null,
+        bool pierceGuard = false)
+    {
+        PvpUnit? best = null;
+        var priority = int.MaxValue;
+        var bestScore = float.MaxValue;
+        foreach (var e in enemies)
+        {
+            if (e.Distance > range || !DefaultCandidate(e, cfg, ignoreImmunity, pierceGuard) ||
+                viewer != null && cfg.Cone < 360 && Vector2.Dot(viewer.Forward, e.Xz - viewer.Xz) <
+                    e.Distance * MathF.Cos(cfg.Cone * MathF.PI / 360) - 0.001f ||
+                filterHp && cfg.LowOnly && e.Player && e.Percent >= cfg.Hp ||
+                filter != null && !filter(e)) continue;
+            var attack = e.MarkSlot switch { >= 0 and <= 4 => e.MarkSlot, 14 or 15 or 16 => e.MarkSlot - 9, _ => -1 };
+            var rank = e.Npc is >= 4822 and <= 4825 ? 0 : e.Npc >= 4826 ? 1 :
+                cfg.AttackMark && attack >= 0 ? 2 + attack : cfg.Sticky && e.Sticky && e.Id == current ? 10 : 11;
+            var score = Score(e, cfg.Order);
+            if (rank < priority || rank == priority && (score < bestScore ||
+                score == bestScore && (best == null || e.Id == current || best.Id != current && e.Id < best.Id)))
+            {
+                priority = rank;
+                best = e;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    internal static float Score(PvpUnit e, PvpOrder order) => order switch
+    {
+        PvpOrder.Largest => -e.Radius,
+        PvpOrder.Smallest => e.Radius,
+        PvpOrder.MostHp => -e.Hp,
+        PvpOrder.LeastHp => e.Hp,
+        PvpOrder.MostPercent => -e.Percent,
+        PvpOrder.LeastPercent => e.Percent,
+        PvpOrder.MostMax => -e.MaxHp,
+        PvpOrder.LeastMax => e.MaxHp,
+        PvpOrder.Near => e.Distance,
+        PvpOrder.Far => -e.Distance,
+        PvpOrder.Healer => e.Distance + (PvpJobs.Healer(e.Job) ? 0 : 1000),
+        PvpOrder.Tank => e.Distance + (PvpJobs.Tank(e.Job) ? 0 : 1000),
+        PvpOrder.Damage => e.Distance + (PvpJobs.Tank(e.Job) || PvpJobs.Healer(e.Job) ? 1000 : 0),
+        PvpOrder.Pressure => e.Percent - e.Pressure * 101,
+        _ => e.Hp,
+    };
+
+    internal static bool ZantetsukenKills(PvpUnit target, uint source)
+        => target.Available && target.Player && target.Enemy && target.Has(3202, source) &&
+           target.EffectiveHp <= target.MaxHp;
+
+    internal static PvpUnit? Samurai(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpFinishers cfg,
+        Func<PvpUnit, bool> ready)
+    {
+        bool Valid(PvpUnit e) => e.Player && e.Available && e.Enemy && (!cfg.ExcludeProtected || !e.Immune);
+        bool Marked(PvpUnit e) => Valid(e) && ZantetsukenKills(e, self.Id);
+        if (cfg.Samurai == PvpSamurai.Multi)
+            return PvpGeometry.Cluster(enemies, cfg.SamuraiRange + self.Radius, cfg.Radius, 5,
+                cfg.Minimum, Marked, cfg.UnmarkedCenter, e => Valid(e) && ready(e)).Target;
+        if (cfg.Samurai != PvpSamurai.Single) return null;
+        PvpUnit? best = null;
+        foreach (var e in enemies)
+            if (Marked(e) && e.Distance <= cfg.SamuraiRange + self.Radius + e.Radius && ready(e) &&
+                (best == null || e.Remaining(3202) < best.Remaining(3202) ||
+                 e.Remaining(3202) == best.Remaining(3202) && e.Distance < best.Distance))
+                best = e;
+        return best;
+    }
+
+    internal static bool CanNinja(PvpUnit e, PvpFinishers cfg, uint current)
+        => e.Available && e.Player && e.Enemy && (!cfg.CurrentOnly || current == e.Id) &&
+           e.Distance <= cfg.NinjaRange && (!cfg.ExcludeProtected || !e.Immune) &&
+           e.Hp * 2L < e.MaxHp && e.Percent <= cfg.NinjaHp && e.Percent >= cfg.NinjaFloor;
+
+    internal static int SmitePower(float percent)
+        => (int)MathF.Round(18000 - Math.Clamp(percent - 25, 0, 75) * 160);
+
+    internal static bool CanFinish(PvpUnit self, PvpUnit e, uint action, PvpFinishers cfg, MchArena arena,
+        int incomingDamage = 0)
+    {
+        if (!e.Available || !e.Enemy || !e.Player || cfg.ExcludeProtected && e.Immune) return false;
+        var smite = action == 43248;
+        var eagle = action == 43251;
+        if (e.Distance > (smite ? cfg.SmiteRange : Math.Min(cfg.RangedRange, eagle ? 40 : 50)) ||
+            action == 29415 && e.Guard) return false;
+        if (smite && !cfg.PredictSmite) return cfg.SmitePercentage
+            ? e.Percent <= cfg.SmitePercent : e.Hp <= cfg.SmiteHp;
+        if (eagle && !cfg.PredictEagle) return e.Hp <= cfg.EagleHp;
+        if (action == 29415 && !cfg.PredictMarksman) return e.Hp <= cfg.MarksmanHp;
+
+        var impact = smite ? 650 : MachinistTriggerPolicy.ImpactMs((MchSkill)action);
+        var power = smite ? SmitePower(e.Percent) : eagle ? 12000 : 40000;
+        var mult = MachinistTriggerPolicy.JobModifier(arena, e.Job) * self.Effects.Against(e.Id) *
+            e.Effects.Taken * self.Effects.WithTarget(e.Effects).At(impact);
+        var damage = (int)(mult * power);
+        var credit = 0;
+        if (smite && cfg.Allied)
+        {
+            var expected = Math.Max(incomingDamage, (int)((long)e.LossPerSecond * Math.Min(cfg.AlliedMs, impact) / 1000));
+            if (expected >= e.EffectiveHp) return false;
+            credit = expected * cfg.AlliedPercent / 100;
+        }
+        var regen = MachinistTriggerPolicy.Regen(e.Effects.BattleHigh, impact);
+        return damage + credit >= e.EffectiveHp + regen;
+    }
+}
+
+internal sealed class PvpNinjaDelay
+{
+    private long readyAt;
+    private uint target;
+
+    internal bool Ready(PvpUnit? candidate, long now, int delay)
+    {
+        var id = candidate?.Id ?? 0;
+        if (target != id)
+        {
+            target = id;
+            readyAt = now + delay;
+        }
+        return target != 0 && now >= readyAt;
+    }
+
+    internal void Clear() => target = 0;
+}
+
+internal readonly record struct PvpIntent(uint Action, PvpUnit Target, string Reason, Vector3? Point = null,
+    bool Select = false, bool Restore = false, bool Limit = false, int Hits = 0, bool Defense = false,
+    bool Mirror = false);
+
+internal readonly record struct PvpEvent(uint Caster, uint Target, uint Action, long Time, Vector3? Point = null,
+    uint Status = 0, uint Sequence = 0, bool Primary = true);
+
+// Pending effects may be reported before the status itself reaches the object table.
+internal sealed class PvpThreats
+{
+    private long guardAt, guardUntil, purifyAt, purifyUntil, healUntil;
+    private long activeAt;
+    private uint activeId;
+    private bool held;
+    private uint dragoon;
+    private long dragoonAt;
+
+    internal void Observe(PvpEvent hit, PvpSurvival cfg, bool targetsSelf, bool nearby)
+    {
+        if (!targetsSelf && !nearby) return;
+        if (targetsSelf && cfg.HealOnNinja && hit.Action is 29515 or 29516)
+            healUntil = hit.Time + 1000;
+        if (targetsSelf && cfg.GuardActions.Contains(hit.Action) && hit.Time >= guardUntil)
+        {
+            guardAt = hit.Time + cfg.GuardDelay;
+            guardUntil = guardAt + 1000;
+        }
+        if (hit.Time < purifyUntil) return;
+        var area = cfg.AoePurify && nearby && cfg.AreaActions.Contains(hit.Action);
+        var special = targetsSelf && cfg.PurifyActions.Contains(hit.Action) &&
+            (hit.Action != 29081 || cfg.FastBlota) && (hit.Action != 41509 || cfg.FastReply);
+        if (!area && !special && !(targetsSelf && cfg.PrePurify && hit.Status != 0 && cfg.PurifyStatuses.Contains(hit.Status))) return;
+        purifyAt = hit.Time + (area ? Random.Shared.Next(cfg.AoeMinMs, cfg.AoeMaxMs + 1) :
+            special ? cfg.SpecialDelay : Random.Shared.Next(cfg.PurifyMin, cfg.PurifyMax + 1));
+        purifyUntil = purifyAt + 800;
+    }
+
+    internal bool NeedGuard(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpSurvival cfg, long now)
+    {
+        if (self.Guard || self.Has(3021) || self.Has(1303) || self.Has(3039)) return false;
+        if (self.Percent <= cfg.GuardHp || now >= guardAt && now < guardUntil) return true;
+        uint airborne = 0;
+        foreach (var e in enemies)
+            if (e.Enemy && e.Live && cfg.GuardDragoon && e.Job == 22 && e.Has(3180) && e.Distance <= cfg.DragoonRange)
+            {
+                airborne = e.Id;
+                break;
+            }
+        if (airborne != dragoon)
+        {
+            dragoon = airborne;
+            dragoonAt = now + cfg.GuardDelay;
+        }
+        return dragoon != 0 && now >= dragoonAt;
+    }
+
+    internal bool NeedPurify(PvpUnit self, PvpSurvival cfg, long now)
+    {
+        if (self.Has(3248) || self.Guard)
+        {
+            activeId = 0;
+            purifyUntil = 0;
+            return false;
+        }
+        uint status = 0;
+        foreach (var s in self.Statuses)
+            if (cfg.PurifyStatuses.Contains(s.Id)) { status = s.Id; break; }
+        if (status != activeId)
+        {
+            activeId = status;
+            activeAt = now + Random.Shared.Next(cfg.PurifyMin, cfg.PurifyMax + 1);
+            held = false;
+        }
+        return !held && status != 0 && now >= activeAt && now < activeAt + 1500 ||
+            now >= purifyAt && now < purifyUntil;
+    }
+
+    internal bool NeedHeal(PvpUnit self, PvpSurvival cfg, long now)
+    {
+        if (self.Mp < 2000 || self.Hp >= self.MaxHp || self.Guard && cfg.SkipHealGuard ||
+            cfg.SkipHealWalking && self.Remaining(3039) * 1000 > cfg.HealAdvance) return false;
+        if (cfg.HealOnNinja && now < healUntil) return true;
+        if (cfg.HealByLoss)
+        {
+            if (self.MaxHp - self.Hp < cfg.MissingHp) return false;
+            return !cfg.Defensives || !cfg.Overrides.TryGetValue(29711, out var rule) || !rule.Enabled ||
+                   self.Percent < rule.Percent;
+        }
+        return self.Percent <= cfg.HealHp;
+    }
+
+    internal void Confirm(uint action)
+    {
+        if (action == 29054) guardUntil = 0;
+        if (action == 29711) healUntil = 0;
+        if (action == 29056)
+        {
+            purifyUntil = 0;
+            held = true;
+        }
+    }
+
+    internal void Reset()
+    {
+        guardAt = guardUntil = purifyAt = purifyUntil = healUntil = activeAt = dragoonAt = 0;
+        activeId = dragoon = 0;
+        held = false;
+    }
+}

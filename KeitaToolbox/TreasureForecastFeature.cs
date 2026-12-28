@@ -327,6 +327,13 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         }
     }
 
+    internal void SpeakAlert(string text)
+    {
+        if (IsEdgeTtsAvailable() && SendGameChatCommand($"/edgetts speak {text}"))
+            return;
+        SpeakWithSystemSapi(text, 100, 0);
+    }
+
     private void SpeakWithSystemSapi(string text, int volume, int rate)
     {
         if (!OperatingSystem.IsWindows() || sapiUnavailable)
@@ -383,11 +390,11 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         });
     }
 
-    private static bool SendGameChatCommand(string command)
+    internal static bool SendGameChatCommand(string command, bool nativeOnly = false)
     {
         try
         {
-            if (Plugin.CommandManager.ProcessCommand(command))
+            if (!nativeOnly && Plugin.CommandManager.ProcessCommand(command))
                 return true;
 
             var shell = RaptureShellModule.Instance();
@@ -411,7 +418,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[TreasureForecast] Failed to submit game chat command: {Command}.", command);
+            Plugin.Log.Error(ex, "Failed to submit game chat command.");
             return false;
         }
     }

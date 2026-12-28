@@ -258,7 +258,7 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     private void DrawBattlefieldPoints()
     {
-        if (!ImGui.CollapsingHeader("PVP", ImGuiTreeNodeFlags.DefaultOpen))
+        if (!ImGui.CollapsingHeader("战场点位交互", ImGuiTreeNodeFlags.DefaultOpen))
             return;
 
         DrawBattlefieldTools(true);

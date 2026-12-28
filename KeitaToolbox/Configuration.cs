@@ -31,6 +31,8 @@ public sealed class Configuration : IPluginConfiguration
     public PortraitSettings Portrait { get; set; } = new();
     public AdvancedToolsSettings Advanced { get; set; } = new();
     public CombatUtilitySettings CombatUtilities { get; set; } = new();
+    public MachinistTriggerSettings MachinistTrigger { get; set; } = new();
+    public PvpSettings Pvp { get; set; } = new();
     public MapGearsetSettings MapGearset { get; set; } = new();
     public OccultPotSettings OccultPot { get; set; } = new();
     public string OccultPotAssistantConfig { get; set; } = string.Empty;
@@ -249,6 +251,10 @@ public sealed class Configuration : IPluginConfiguration
             Advanced.PartyBuffRemovedMessage,
             ref changed);
         CombatUtilities = Ensure(CombatUtilities, ref changed);
+        MachinistTrigger = Ensure(MachinistTrigger, ref changed);
+        changed |= MachinistTrigger.Sanitize();
+        Pvp = Ensure(Pvp, ref changed);
+        Pvp.Normalize();
         MapGearset = Ensure(MapGearset, ref changed);
         OccultPot = Ensure(OccultPot, ref changed);
         AeAssistStartup = Ensure(AeAssistStartup, ref changed);

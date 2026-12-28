@@ -7,6 +7,7 @@
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <Compile Include="..\..\KeitaToolbox\AeAssistPolicy.cs" Link="AeAssistPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\AutomationPolicies.cs" Link="AutomationPolicies.cs" />
     <Compile Include="..\..\KeitaToolbox\AggroAvoidancePolicy.cs" Link="AggroAvoidancePolicy.cs" />
@@ -15,6 +16,9 @@
     <Compile Include="..\..\KeitaToolbox\DeferredScheduler.cs" Link="DeferredScheduler.cs" />
     <Compile Include="..\..\KeitaToolbox\AsyncOperationGate.cs" Link="AsyncOperationGate.cs" />
     <Compile Include="..\..\KeitaToolbox\Configuration.cs" Link="Configuration.cs" />
+    <Compile Include="..\..\KeitaToolbox\MachinistTriggerPolicy.cs" Link="MachinistTriggerPolicy.cs" />
+    <Compile Include="..\..\KeitaToolbox\MachinistObservation.cs" Link="MachinistObservation.cs" />
+    <Compile Include="..\..\KeitaToolbox\Pvp\*.cs" Exclude="..\..\KeitaToolbox\Pvp\PvpFeature*.cs" LinkBase="Pvp" />
     <Compile Include="..\..\KeitaToolbox\ItemCollection\CollectionPolicy.cs" Link="CollectionPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\ItemCollection\CollectionData.cs" Link="CollectionData.cs" />
     <EmbeddedResource Include="..\..\KeitaToolbox\ItemCollection\Data\*.csv" LogicalName="KeitaToolbox.ItemCollection.%(Filename)%(Extension)" />

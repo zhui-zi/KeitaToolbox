@@ -34,6 +34,7 @@ public sealed partial class Plugin : IDalamudPlugin
     [PluginService] internal static IClientState ClientState { get; private set; } = null!;
     [PluginService] internal static ICondition Condition { get; private set; } = null!;
     [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] internal static ITargetManager Targets { get; private set; } = null!;
     [PluginService] internal static IPartyList PartyList { get; private set; } = null!;
     [PluginService] internal static IChatGui Chat { get; private set; } = null!;
     [PluginService] internal static IDutyState DutyState { get; private set; } = null!;
@@ -66,6 +67,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private AutoRefuseTradeFeature? autoRefuseTradeFeature;
     private PortraitGearSyncFeature? portraitFeature;
     private AdvancedToolsFeature? advancedToolsFeature;
+    private MachinistTriggerFeature? machinistTriggerFeature;
+    private PvpFeature? pvpFeature;
     private MapGearsetFeature? mapGearsetFeature;
     private OccultPotFeature? occultPotFeature;
     private VoidAetherFeature? voidAetherFeature;
@@ -163,6 +166,12 @@ public sealed partial class Plugin : IDalamudPlugin
         advancedToolsFeature = CreateFeature(
             "advanced tools",
             () => new AdvancedToolsFeature());
+        machinistTriggerFeature = CreateFeature(
+            "Machinist trigger",
+            () => new MachinistTriggerFeature(OpenMachinistSettings));
+        pvpFeature = CreateFeature(
+            "PvP tools",
+            () => new PvpFeature(machinistTriggerFeature, treasureForecastFeature, OpenPvpSettings));
         mapGearsetFeature = CreateFeature(
             "automatic map gearset switch",
             () => new MapGearsetFeature());
@@ -238,6 +247,8 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeFeature(voidAetherFeature, "void aether tools");
         DisposeFeature(occultPotFeature, "Magic Pot Assistant");
         DisposeFeature(mapGearsetFeature, "automatic map gearset switch");
+        DisposeFeature(pvpFeature, "PvP tools");
+        DisposeFeature(machinistTriggerFeature, "Machinist trigger");
         DisposeFeature(advancedToolsFeature, "advanced tools");
         DisposeFeature(portraitFeature, "portrait gear synchronization");
         DisposeFeature(autoRefuseTradeFeature, "automatic trade refusal");
@@ -288,6 +299,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Scheduler.Update();
             advancedToolsFeature?.UpdateMouseTeleport();
             advancedToolsFeature?.UpdatePartyBuffs();
+            if (pvpFeature != null) pvpFeature.Update();
+            else machinistTriggerFeature?.Update();
             verificationMonitorFeature?.Update();
             adventurerPlateFeature?.Update();
             floatingDockFeature?.Update();
@@ -300,6 +313,18 @@ public sealed partial class Plugin : IDalamudPlugin
         }
     }
 
+    private void OpenMachinistSettings()
+    {
+        pvpFeature?.SelectPage(PvpPage.Machinist);
+        OpenPvpSettings();
+    }
+
+    private void OpenPvpSettings()
+    {
+        selectedSettingsPage = SettingsPage.Pvp;
+        OpenWindow();
+    }
+
     private void OnCommand(string _, string arguments)
     {
         if (!Config.DisclaimerAccepted)
@@ -309,6 +334,13 @@ public sealed partial class Plugin : IDalamudPlugin
         }
 
         var trimmed = arguments.Trim();
+        if (trimmed.Equals("pvp", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("pvp ", StringComparison.OrdinalIgnoreCase))
+        {
+            if (pvpFeature != null) pvpFeature.HandleCommand(trimmed[3..].Trim());
+            else OpenPvpSettings();
+            return;
+        }
         if (trimmed.StartsWith("autoinvite", StringComparison.OrdinalIgnoreCase))
         {
             if (autoInviteFeature == null)

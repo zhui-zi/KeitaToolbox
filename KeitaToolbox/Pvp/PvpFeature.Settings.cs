@@ -1,0 +1,450 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+
+namespace KeitaToolbox;
+
+internal sealed unsafe partial class PvpFeature
+{
+    private float scale = 1;
+    private bool edited;
+    private readonly Dictionary<string, string> inputs = [];
+    private uint rotationJob, ruleJob, defenseJob;
+    private int finishGroup = -1, rotationGroup, targetGroup, survivalGroup, limitGroup, assistGroup;
+    private string notice = "";
+    private long noticeUntil;
+    private static Vector4 Accent => Vector4.Lerp(Plugin.GetThemeAccentColor(), ImGui.GetStyle().Colors[(int)ImGuiCol.Text], 0.35f);
+    private static void Hint(string text) => Plugin.DrawDisabledWrapped(text);
+    private void Notice(string text)
+    {
+        notice = text;
+        noticeUntil = Environment.TickCount64 + 5000;
+    }
+
+    internal void DrawSettings(float uiScale, Action<float> battlefield)
+    {
+        scale = uiScale;
+        edited = false;
+        var cfg = Config;
+        var paused = cfg.Paused || cfg.PauseWithOtherPlugins && conflicts.Length != 0;
+        ImGui.PushID("KtbPvp");
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6) * scale);
+        var style = ImGui.GetStyle();
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, Vector4.Lerp(style.Colors[(int)ImGuiCol.FrameBg],
+            style.Colors[(int)ImGuiCol.Text], 0.075f));
+        try
+        {
+            var label = cfg.Paused ? "恢复运行" : "全部暂停";
+            var width = ImGui.CalcTextSize(label).X + 26 * scale;
+            var line = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X;
+            var indicator = paused ? warning : actionable ? good : Accent;
+            var origin = ImGui.GetCursorScreenPos();
+            ImGui.GetWindowDrawList().AddCircleFilled(origin + new Vector2(5 * scale, ImGui.GetFrameHeight() / 2), 4 * scale,
+                ImGui.GetColorU32(indicator));
+            ImGui.Dummy(new Vector2(5 * scale, ImGui.GetFrameHeight()));
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(indicator, state);
+            if (line - ImGui.GetCursorPosX() > 490 * scale)
+            {
+                ImGui.SameLine(0, 18 * scale);
+                ImGui.TextDisabled($"{PvpJobs.Name(job)}   ·   {RotationStatus}");
+            }
+            ImGui.SameLine(line - width);
+            if (ImGui.Button(label, new Vector2(width, 0)))
+            {
+                cfg.Paused = !cfg.Paused;
+                edited = true;
+            }
+
+            DrawNavigation();
+            if (Environment.TickCount64 < noticeUntil) Plugin.DrawColoredWrapped(warning, notice);
+            var visible = ImGui.BeginChild($"PvpBody{page}", new Vector2(0, 0), false);
+            try
+            {
+                if (visible)
+                {
+                    ImGui.PushItemWidth(MathF.Max(100, MathF.Min(300 * scale, ImGui.GetContentRegionAvail().X * 0.5f)));
+                    try
+                    {
+                        switch (page)
+                        {
+                            case PvpPage.Overview: DrawOverview(); break;
+                            case PvpPage.Marks: DrawMarkSettings(); break;
+                            case PvpPage.Targets: DrawTargetSettings(); break;
+                            case PvpPage.Survival: DrawSurvivalSettings(); break;
+                            case PvpPage.Finish: DrawFinishSettings(); break;
+                            case PvpPage.Machinist:
+                                if (machinist == null) Hint("机工连招不可用。");
+                                else
+                                {
+                                    if (cfg.Finish.Marksman || cfg.Finish.Eagle)
+                                        Hint("已在「职业斩杀」接管的锐眼或魔弹不会在此重复触发。");
+                                    machinist.DrawSettings();
+                                }
+                                break;
+                            case PvpPage.Limit: DrawLimitSettings(); break;
+                            case PvpPage.Rotation: DrawRotationSettings(); break;
+                            case PvpPage.Assist: DrawAssistSettings(); break;
+                            case PvpPage.Radar: DrawRadarSettings(); break;
+                            case PvpPage.Focus: DrawFocusSettings(); break;
+                            case PvpPage.Battlefield:
+                                DrawBattleSettings();
+                                ImGui.Spacing();
+                                battlefield(scale);
+                                break;
+                        }
+                        ImGui.Dummy(new Vector2(0, 12 * scale));
+                    }
+                    finally { ImGui.PopItemWidth(); }
+                }
+            }
+            finally { ImGui.EndChild(); }
+        }
+        finally
+        {
+            ImGui.PopStyleColor();
+            ImGui.PopStyleVar();
+            ImGui.PopID();
+            if (edited)
+            {
+                cfg.Normalize();
+                Plugin.Config.Save();
+            }
+        }
+    }
+
+    private void DrawNavigation()
+    {
+        var width = ImGui.GetContentRegionAvail().X;
+        var minimum = MathF.Max(95 * scale, ImGui.CalcTextSize("标记预警").X + 16 * scale);
+        var columns = width >= 6 * minimum ? 6 : width >= 4 * minimum ? 4 : 3;
+        var gap = 5f * scale;
+        var item = new Vector2(MathF.Floor((width - gap * (columns - 1)) / columns), 31 * scale);
+        var accent = Accent;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(2, 4) * scale);
+        for (var i = 0; i < PageNames.Length; i++)
+        {
+            if (i % columns != 0) ImGui.SameLine();
+            var selected = i == (int)page;
+            var color = selected ? accent : ImGui.GetStyle().Colors[(int)ImGuiCol.Text];
+            color.W = selected ? 0.24f : 0.055f;
+            ImGui.PushStyleColor(ImGuiCol.Button, color);
+            if (selected) ImGui.PushStyleColor(ImGuiCol.Text, accent);
+            if (ImGui.Button(PageNames[i], item)) SelectPage((PvpPage)i);
+            if (PageEnabled((PvpPage)i))
+            {
+                var start = ImGui.GetItemRectMin();
+                var waiting = Config.Paused || Config.PauseWithOtherPlugins && conflicts.Length != 0 ||
+                    stopped && (PvpPage)i == PvpPage.Rotation;
+                ImGui.GetWindowDrawList().AddCircleFilled(start + new Vector2(8 * scale, 7 * scale),
+                    2.6f * scale, ImGui.GetColorU32(waiting ? warning : good));
+            }
+            if (selected)
+            {
+                var start = ImGui.GetItemRectMin();
+                var end = ImGui.GetItemRectMax();
+                ImGui.GetWindowDrawList().AddRectFilled(new Vector2(start.X + 6 * scale, end.Y - 2 * scale),
+                    new Vector2(end.X - 6 * scale, end.Y), ImGui.GetColorU32(accent), 2);
+            }
+            ImGui.PopStyleColor(selected ? 2 : 1);
+        }
+        ImGui.PopStyleVar(2);
+        ImGui.Spacing();
+    }
+
+    private void GroupPicker(string id, ref int selected, params string[] names)
+    {
+        ImGui.PushID(id);
+        var gap = ImGui.GetStyle().ItemSpacing.X;
+        var width = ImGui.GetContentRegionAvail().X;
+        var columns = width >= names.Length * MathF.Max(85 * scale, ImGui.CalcTextSize("职业技能").X + 20 * scale)
+            ? names.Length : (names.Length + 1) / 2;
+        var cell = new Vector2(MathF.Floor((width - gap * (columns - 1)) / columns), ImGui.GetFrameHeight());
+        for (var i = 0; i < names.Length; i++)
+        {
+            if (i % columns != 0) ImGui.SameLine();
+            var activeGroup = selected == i;
+            if (activeGroup)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Button, ImGui.GetStyle().Colors[(int)ImGuiCol.HeaderHovered]);
+                ImGui.PushStyleColor(ImGuiCol.Text, Vector4.One);
+            }
+            if (ImGui.Button(names[i], cell)) selected = i;
+            if (activeGroup) ImGui.PopStyleColor(2);
+        }
+        ImGui.PopID();
+        ImGui.Spacing();
+    }
+
+    private static bool PageEnabled(PvpPage p)
+    {
+        var c = Config;
+        var d = c.Display;
+        return p switch
+        {
+            PvpPage.Marks => c.Marks.Active,
+            PvpPage.Targets => c.Targets.Enabled || c.Marks.Cluster,
+            PvpPage.Survival => c.Survival.Active,
+            PvpPage.Finish => c.Finish.Active || c.Finish.DrawSmite,
+            PvpPage.Machinist => Plugin.Config.MachinistTrigger.Enabled,
+            PvpPage.Limit => c.Limit.Enabled || c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior),
+            PvpPage.Rotation => c.Rotation.Mode != PvpRunMode.Off,
+            PvpPage.Assist => c.Assist.Aoe || c.Assist.Sync,
+            PvpPage.Radar => d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons,
+            PvpPage.Focus => d.Focus || d.Custom,
+            PvpPage.Battlefield => d.Timer || d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor,
+            _ => false,
+        };
+    }
+
+    private void Section(string title)
+    {
+        var top = ImGui.GetCursorScreenPos();
+        var draw = ImGui.GetWindowDrawList();
+        var width = ImGui.GetContentRegionAvail().X;
+        var height = ImGui.GetTextLineHeight();
+        var text = top + new Vector2(10, 5) * scale;
+        var color = ImGui.GetColorU32(Accent);
+        draw.AddRectFilled(text - new Vector2(10 * scale, 0), text + new Vector2(-7 * scale, height), color, 2 * scale);
+        draw.AddText(text, color, title);
+        var end = text.X + ImGui.CalcTextSize(title).X + 12 * scale;
+        if (top.X + width > end)
+            draw.AddLine(new Vector2(end, text.Y + height / 2), new Vector2(top.X + width, text.Y + height / 2),
+                ImGui.GetColorU32(ImGuiCol.Separator));
+        ImGui.Dummy(new Vector2(0, height + 9 * scale));
+    }
+
+    private static bool Fold(string name, bool show = false)
+        => ImGui.CollapsingHeader(name, show ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
+
+    private bool Toggle(string label, ref bool value)
+    {
+        var changed = ImGui.Checkbox(label, ref value);
+        edited |= changed;
+        return changed;
+    }
+
+    private void Integer(string label, ref int value, int lo, int hi, string format = "%d") =>
+        edited |= ImGui.SliderInt(label, ref value, lo, hi, format);
+
+    private void Decimal(string label, ref float value, float lo, float hi, string format = "%.1f") =>
+        edited |= ImGui.SliderFloat(label, ref value, lo, hi, format);
+
+    private void Input(string label, ref string value, int length = 256)
+    {
+        ImGui.SetNextItemWidth(MathF.Max(100 * scale, ImGui.GetContentRegionAvail().X - ImGui.CalcTextSize(label).X - 16 * scale));
+        edited |= ImGui.InputText(label, ref value, length);
+    }
+
+    private void Tint(string label, ref Vector4 value) =>
+        edited |= ImGui.ColorEdit4(label, ref value, ImGuiColorEditFlags.AlphaBar | ImGuiColorEditFlags.NoInputs);
+
+    private bool Pick(string title, ref int value, string[] labels, bool save = true)
+    {
+        var changed = false;
+        if (ImGui.BeginCombo(title, labels[Math.Clamp(value, 0, labels.Length - 1)]))
+        {
+            for (var i = 0; i < labels.Length; i++)
+            {
+                if (ImGui.Selectable(labels[i] + "##" + i, i == value))
+                {
+                    value = i;
+                    changed = true;
+                }
+                if (value == i) ImGui.SetItemDefaultFocus();
+            }
+            ImGui.EndCombo();
+        }
+        if (save) edited |= changed;
+        return changed;
+    }
+
+    private bool Choice<T>(string title, ref T value, string[] labels) where T : struct, Enum
+    {
+        var number = Convert.ToInt32(value);
+        if (!Pick(title, ref number, labels)) return false;
+        value = (T)Enum.ToObject(typeof(T), number);
+        return true;
+    }
+
+    private void JobPicker(string label, ref uint chosen, bool allowGlobal = false)
+    {
+        if (!PvpJobs.All.Contains(chosen) && (!allowGlobal || chosen != uint.MaxValue)) chosen = PvpJobs.All.Contains(job) ? job : 19;
+        if (ImGui.BeginCombo(label, chosen == uint.MaxValue ? "全局默认" : PvpJobs.Name(chosen)))
+        {
+            if (allowGlobal && ImGui.Selectable("全局默认", chosen == uint.MaxValue)) chosen = uint.MaxValue;
+            foreach (var id in PvpJobs.All)
+            {
+                if (ImGui.Selectable(PvpJobs.Name(id), chosen == id)) chosen = id;
+                if (chosen == id) ImGui.SetItemDefaultFocus();
+            }
+            ImGui.EndCombo();
+        }
+        if (PvpJobs.All.Contains(job))
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"当前职业##{label}")) chosen = job;
+        }
+    }
+
+    private void JobSet(string label, HashSet<uint> jobs)
+    {
+        var preview = jobs.Count == 0 ? "未指定" : string.Join("、", jobs.Select(PvpJobs.Name));
+        if (!ImGui.BeginCombo(label, preview)) return;
+        foreach (var id in PvpJobs.All)
+        {
+            var on = jobs.Contains(id);
+            if (!Toggle(PvpJobs.Name(id), ref on)) continue;
+            if (on) jobs.Add(id); else jobs.Remove(id);
+        }
+        ImGui.EndCombo();
+    }
+
+    private string StatusName(uint id) =>
+        Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Status>().TryGetRow(id, out var status) ? status.Name.ToString() : "";
+
+    private void IdList(string label, ICollection<uint> ids, bool status = false)
+    {
+        if (!ImGui.TreeNode($"{label}  ·  {ids.Count}###list{label}")) return;
+        try
+        {
+            if (IdInput(label, out var id, status) && !ids.Contains(id)) { ids.Add(id); edited = true; }
+            uint remove = 0, move = 0;
+            foreach (var row in ids)
+            {
+                ImGui.PushID((int)row);
+                if (ImGui.SmallButton("移除")) remove = row;
+                ImGui.SameLine();
+                if (ids is List<uint> list && list[0] != row)
+                {
+                    if (ImGui.SmallButton("上移")) move = row;
+                    ImGui.SameLine();
+                }
+                ImGui.TextUnformatted($"{(status ? StatusName(row) : Name(row))}   ·   {row}");
+                ImGui.PopID();
+            }
+            if (remove != 0) edited |= ids.Remove(remove);
+            else if (move != 0 && ids is List<uint> ordered)
+            {
+                var i = ordered.IndexOf(move);
+                (ordered[i], ordered[i - 1]) = (ordered[i - 1], ordered[i]);
+                edited = true;
+            }
+        }
+        finally { ImGui.TreePop(); }
+    }
+
+    private bool IdInput(string key, out uint id, bool status = false)
+    {
+        var text = inputs.GetValueOrDefault(key, "");
+        ImGui.SetNextItemWidth(130 * scale);
+        if (ImGui.InputTextWithHint($"##input{key}", status ? "状态编号" : "技能编号", ref text, 14)) inputs[key] = text;
+        ImGui.SameLine();
+        if (Lookup(key, status, out var selected, areaOnly: key == "Aoe"))
+            inputs[key] = text = selected.ToString();
+        var ok = uint.TryParse(text, out id) && id > 0 && (status ? StatusName(id).Length > 0 : Shape(id).Id != 0);
+        ImGui.SameLine();
+        var add = ImGui.SmallButton($"添加##{key}");
+        ImGui.SameLine();
+        ImGui.TextDisabled(ok ? status ? StatusName(id) : Name(id) : text.Length != 0 ? "编号无效" : "");
+        if (!add || !ok) return false;
+        inputs[key] = "";
+        return true;
+    }
+
+    private void People(string key, List<string> names)
+    {
+        ImGui.PushID(key);
+        var name = inputs.GetValueOrDefault(key, "");
+        if (ImGui.InputText("角色名", ref name, 96)) inputs[key] = name;
+        ImGui.SameLine();
+        var add = ImGui.SmallButton("添加");
+        if (ImGui.SmallButton("添加当前目标") && Plugin.Targets.Target is IPlayerCharacter current)
+        {
+            name = current.Name.TextValue;
+            add = true;
+        }
+        name = name.Trim();
+        if (add && name.Length > 0 && !names.Contains(name, StringComparer.OrdinalIgnoreCase))
+        { names.Add(name); inputs[key] = ""; edited = true; }
+        for (var i = names.Count - 1; i >= 0; i--)
+        {
+            if (ImGui.SmallButton($"移除##{i}")) { names.RemoveAt(i); edited = true; continue; }
+            ImGui.SameLine();
+            ImGui.TextUnformatted(names[i]);
+        }
+        ImGui.PopID();
+    }
+
+    private void Grid(string label, ref bool value)
+    {
+        ImGui.TableNextColumn();
+        Toggle(label, ref value);
+    }
+
+    private string RotationStatus => stopped && Config.Rotation.Mode != PvpRunMode.Off
+        ? "循环待启动" : $"循环 · {ModeName(Config.Rotation.Mode)}";
+
+    private void RotationSelector()
+    {
+        var mode = Config.Rotation.Mode;
+        if (Choice("循环模式", ref mode, ModeNames)) SetMode(mode);
+        if (!stopped || mode == PvpRunMode.Off) return;
+        if (ImGui.GetContentRegionAvail().X > 525 * scale) ImGui.SameLine();
+        if (ImGui.SmallButton("启动循环")) SetMode(mode);
+        if (!Config.Rotation.AutoStart && !Config.Rotation.StartOnCombat)
+            Hint("未启用自动启动。进入对局后需要手动启动循环。");
+    }
+
+    private void DrawOverview()
+    {
+        var c = Config;
+        if (conflicts.Length != 0)
+        {
+            Plugin.DrawColoredWrapped(warning, $"同时加载了 {conflicts}。请避免重复开启同一技能、标记或雷达。");
+            Toggle("检测到其他 PvP 战斗插件时暂停工具箱的 PvP 功能", ref c.PauseWithOtherPlugins);
+        }
+        if (eventError || eventErrors != 0) Plugin.DrawColoredWrapped(warning, "技能事件读取异常，部分反制和同步可能延迟或不可用。");
+        if (inputError) Plugin.DrawColoredWrapped(warning, "手动技能辅助未加载。选向与队友检查仅对工具箱出手生效。");
+        Section("常用开关");
+        if (ImGui.BeginTable("Quick", ImGui.GetContentRegionAvail().X > 510 * scale ? 3 : 2,
+            ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.PadOuterX))
+        {
+            Grid("地天武士", ref c.Marks.Chiten);
+            Grid("舞者与黑骑接近", ref c.Marks.Incoming);
+            Grid("半血以下非坦克", ref c.Marks.Wounded);
+            Grid("自动选敌", ref c.Targets.Enabled);
+            Grid("自动防御", ref c.Survival.Guard);
+            Grid("自动净化", ref c.Survival.Purify);
+            Grid("自动自愈", ref c.Survival.Recuperate);
+            Grid("自动猛击", ref c.Finish.Smite);
+            Grid("自动极限技", ref c.Limit.Enabled);
+            Grid("场景雷达", ref c.Display.Radar);
+            Grid("小地图雷达", ref c.Display.Mini.Enabled);
+            Grid("多焦点", ref c.Display.Focus);
+            ImGui.EndTable();
+        }
+        Toggle("仅自己可见的标记", ref c.Marks.LocalOnly);
+        Hint(c.Marks.LocalOnly ? "标记只在场景中绘制。语音和自定义宏仍按各自开关执行。" :
+            "启用标记后会使用游戏的目标标记，队友也能看到。语音和宏可在「标记预警」单独设置。");
+        Section("职业循环");
+        RotationSelector();
+        Hint("关闭循环后，独立开启的生存、斩杀、极限技和机工连招仍会运行。教学模式只提示技能。");
+        Section("运行信息");
+        if (detail.Length > 0) Plugin.DrawWrapped(detail);
+        if (markStatus.Length > 0) Hint(markStatus);
+        if (conflicts.Length == 0) Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins);
+        Toggle("逐帧扫描", ref c.FastScan);
+        Toggle("记录技能请求到 Dalamud 日志", ref c.Log);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("运行记录")) showLog = true;
+        Hint("绿点表示该类功能已开启，黄点表示暂停或待启动。输入 /ktb pvp help 查看命令。");
+        Hint("木人练习仅在狼狱停船场选中对战木人时运行。");
+        DrawProfiles();
+    }
+}
