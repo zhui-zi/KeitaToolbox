@@ -333,11 +333,13 @@ internal sealed unsafe partial class PvpFeature
         submitting = true;
         try
         {
-            accepted = move.Point is { } point
-                ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
-                : manager->UseAction(ActionType.Action, move.Action, id);
+            accepted = TrySendExperimentalAutomated(move.Action, id, move.Point, out var packetSent) ? packetSent :
+                move.Point is { } point
+                    ? manager->UseActionLocation(ActionType.Action, move.Action, 0xE0000000, &point)
+                    : manager->UseAction(ActionType.Action, move.Action, id);
         }
         finally { submitting = false; }
+        if (accepted) ObserveExperimentalAction(move.Action, ActionType.Action, combat.Now);
         nextAction = combat.Now + (accepted ? 150 : 80);
         if (move.Mirror) MirrorResult(accepted);
         if (!accepted)

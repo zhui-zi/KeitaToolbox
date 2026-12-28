@@ -474,13 +474,17 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     private float SpeedDetour(nint arg1)
     {
         var original = speedHook!.Original(arg1);
-        if (!Enabled(settings => settings.SpeedHack))
+        var advanced = Enabled(settings => settings.SpeedHack);
+        var pvp = pvpSpeedActive && arg1 == pvpSpeedContainer;
+        if (!advanced && !pvp)
         {
             lastSpeedMultiplier = original;
             return original;
         }
 
-        lastSpeedMultiplier = original * SelectSpeedMultiplier();
+        var multiplier = advanced ? SelectSpeedMultiplier() : 1f;
+        if (pvp) multiplier = MathF.Max(multiplier, pvpSpeedMultiplier);
+        lastSpeedMultiplier = original * multiplier;
         return lastSpeedMultiplier;
     }
 
@@ -500,7 +504,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     }
 
     private long SkillPostActionMoveDetour(long arg1) =>
-        Enabled(settings => settings.SkillPostActionMove)
+        Enabled(settings => settings.SkillPostActionMove) || pvpMoveBypassActive
             ? arg1
             : skillPostActionMoveHook!.Original(arg1);
 
@@ -665,7 +669,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private long NoFallDetour(long arg1, uint flags)
     {
-        if (Enabled(settings => settings.NoFall) && (flags & 0x700) != 0)
+        if ((Enabled(settings => settings.NoFall) || pvpNoFallActive) && (flags & 0x700) != 0)
             flags = (flags & ~0x700u) | 2u;
 
         return noFallHook!.Original(arg1, flags);
@@ -969,11 +973,11 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     {
         var protectionUnlocked = Plugin.ProtectedFeaturesUnlocked;
         var settings = Plugin.Config.Advanced;
-        SetHookEnabled(speedHook, protectionUnlocked && settings.SpeedHack);
+        SetHookEnabled(speedHook, protectionUnlocked && (settings.SpeedHack || pvpSpeedActive));
         SetHookEnabled(movePermissionHook, protectionUnlocked && settings.MovePermission);
         SetHookEnabled(
             skillPostActionMoveHook,
-            protectionUnlocked && settings.SkillPostActionMove);
+            protectionUnlocked && (settings.SkillPostActionMove || pvpMoveBypassActive));
         SetHookEnabled(
             actionRangeHook,
             protectionUnlocked &&
@@ -983,7 +987,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
         SetHookEnabled(
             selfResurrectHook,
             protectionUnlocked && settings.SelfResurrect);
-        SetHookEnabled(noFallHook, protectionUnlocked && settings.NoFall);
+        SetHookEnabled(noFallHook, protectionUnlocked && (settings.NoFall || pvpNoFallActive));
         SetHookEnabled(
             antiKnockbackHook,
             protectionUnlocked && settings.AntiKnockback);

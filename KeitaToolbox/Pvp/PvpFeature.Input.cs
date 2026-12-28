@@ -16,8 +16,9 @@ internal sealed unsafe partial class PvpFeature
     private void UpdateInput()
     {
         var a = Config.Assist;
-        if (!inPvp || !actionable || Config.Rotation.Mode == PvpRunMode.Teach ||
-            !(ManualAim || a.ManualGate && a.GateActive))
+        var dancer = Config.Experimental.Dancer.Enabled && job == 38;
+        var manual = ManualAim || a.ManualGate && a.GateActive;
+        if (!inPvp || !actionable || Config.Rotation.Mode == PvpRunMode.Teach && !dancer || !(manual || dancer))
         {
             DisableInput();
             return;
@@ -55,6 +56,7 @@ internal sealed unsafe partial class PvpFeature
             if (!submitting && type == ActionType.Action && id != 0 &&
                 mode is ActionManager.UseActionMode.None or ActionManager.UseActionMode.Macro &&
                 Plugin.Framework.IsInFrameworkUpdateThread && !Plugin.Framework.IsFrameworkUnloading &&
+                Config.Rotation.Mode != PvpRunMode.Teach &&
                 (ManualAim && Config.Limit.DirectionAction(job) == id ||
                  Config.Assist.ManualGate && Config.Assist.GateActive && Config.Assist.Actions.Contains(id)) &&
                 CanAssistInput(manager))
@@ -71,7 +73,9 @@ internal sealed unsafe partial class PvpFeature
             if (!inputError) Plugin.Log.Warning(ex, "PvP input left unchanged.");
             inputError = true;
         }
-        return original(manager, type, id, targetId, extra, mode, combo, area);
+        var accepted = original(manager, type, id, targetId, extra, mode, combo, area);
+        if (accepted) ObserveExperimentalAction(id, type, Environment.TickCount64);
+        return accepted;
     }
 
     private bool CanAssistInput(ActionManager* manager)

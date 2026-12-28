@@ -22,6 +22,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
     private static PvpSettings Config => Plugin.Config.Pvp;
     private readonly MachinistTriggerFeature? machinist;
     private readonly TreasureForecastFeature? speech;
+    private readonly AdvancedToolsFeature? advancedTools;
     private readonly Action open;
     private readonly PvpCombat combat;
     private readonly Dictionary<uint, PvpMotion> motion = [];
@@ -40,10 +41,12 @@ internal sealed unsafe partial class PvpFeature : IDisposable
     private long recommendedAt;
     private int scanFailures;
 
-    internal PvpFeature(MachinistTriggerFeature? machinist, TreasureForecastFeature? speech, Action open)
+    internal PvpFeature(MachinistTriggerFeature? machinist, TreasureForecastFeature? speech,
+        AdvancedToolsFeature? advancedTools, Action open)
     {
         this.machinist = machinist;
         this.speech = speech;
+        this.advancedTools = advancedTools;
         this.open = open;
         combat = new PvpCombat
         {
@@ -65,6 +68,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         Plugin.DutyState.DutyCompleted -= Ended;
         Plugin.PluginInterface.UiBuilder.Draw -= Draw;
         bar.Remove();
+        DisposeExperimental();
         ReleaseIpc();
         DisableEvents();
         Reset(true);
@@ -127,6 +131,21 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             state = "本轮检查失败，已停止出手";
             actionable = false;
             nextScan = Environment.TickCount64 + 1000;
+        }
+        try
+        {
+            UpdateExperimental(Environment.TickCount64);
+            experimentalFailures = 0;
+        }
+        catch (Exception ex)
+        {
+            if (experimentalFailures++ == 0)
+            {
+                Plugin.Log.Error(ex, "PvP experimental module update failed.");
+                runLog.Record(PvpLevel.Error, "实验模块", ex.GetType().Name);
+            }
+            StopExperimentalDancer("Canceled", Environment.TickCount64);
+            advancedTools?.ClearPvpNativeRequests();
         }
     }
 
@@ -197,7 +216,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
 
         var scan = NeedCombat || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
                    r.ShowControl || r.ShowNext || r.ShowCooldown || r.ShowTimeline || r.TintDisabled || markLedger.HasWork ||
-                   fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite;
+                   fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite || cfg.Experimental.Dancer.Enabled;
         if (!scan)
         {
             if (active) Reset(false);

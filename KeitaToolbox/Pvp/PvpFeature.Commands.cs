@@ -11,7 +11,7 @@ namespace KeitaToolbox;
 
 internal enum PvpPage
 {
-    Overview, Marks, Targets, Survival, Finish, Machinist, Limit, Rotation, Assist, Radar, Focus, Battlefield,
+    Overview, Marks, Targets, Survival, Finish, Machinist, Limit, Rotation, Assist, Radar, Focus, Battlefield, Experimental,
 }
 
 internal sealed unsafe partial class PvpFeature
@@ -28,7 +28,7 @@ internal sealed unsafe partial class PvpFeature
         Converters = [new StringEnumConverter()],
     };
     private static readonly string[] PageNames =
-        ["总览", "标记预警", "选敌集火", "生存反制", "职业斩杀", "机工连招", "极限技", "职业循环", "技能协同", "雷达地图", "焦点监控", "战场工具"];
+        ["总览", "标记预警", "选敌集火", "生存反制", "职业斩杀", "机工连招", "极限技", "职业循环", "技能协同", "雷达地图", "焦点监控", "战场工具", "实验模块"];
     private static readonly string[] OrderNames =
         ["体型最大", "体型最小", "体力最高", "体力最低", "血量比例最高", "血量比例最低", "体力上限最高", "体力上限最低",
          "最近", "最远", "治疗职业", "防护职业", "输出职业", "集火人数最多"];
@@ -95,9 +95,11 @@ internal sealed unsafe partial class PvpFeature
                 Print("标记  集火 / 焦点+ / 焦点- / 焦点清　选点  aoe 技能编号　地面自测  synctest 技能编号 [距离] [高度]");
                 Print("循环指令  doactions 技能名-秒数 / toggleactions 技能名 / nextaction / forward / back　极限技选向  lbopt");
                 Print("机工状态  mchacrdiag　导出本地诊断  mchacrdiag export");
+                Print("发包自测  packet 动作ID [目标ID|self]　实验模块设置  page Experimental");
                 Print("开关后可加 on 或 off　单斩 多斩 星遁 镰刀 猛击 锐眼 魔弹 保护 多焦点 ccskills mchacr mchqt lb guard purify heal sync");
                 return;
             case "log": case "console": showLog = !showLog; return;
+            case "packet": case "发包": HandleExperimentalPacketCommand(words); return;
             case "lb" when value is "log" or "console": showLog = !showLog; return;
             case "lb" when value is "config" or "settings": SelectPage(PvpPage.Limit); open(); return;
             case "cycle": Cycle(); return;
