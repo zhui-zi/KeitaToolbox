@@ -11,8 +11,12 @@ internal sealed record PvpProfile(PvpSettings Pvp, MachinistTriggerSettings Mach
     private const string Format = "KeitaToolbox.PvP/2";
     private const int MaxBytes = 4 * 1024 * 1024;
 
-    internal string ToJson() => JsonConvert.SerializeObject(new { Format, Pvp, Machinist }, Formatting.Indented,
-        new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None, MaxDepth = 32 });
+    internal string ToJson()
+    {
+        Pvp.Schema = PvpSettings.CurrentSchema;
+        return JsonConvert.SerializeObject(new { Format, Pvp, Machinist }, Formatting.Indented,
+            new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None, MaxDepth = 32 });
+    }
 
     internal static PvpProfile Parse(string json)
     {
@@ -20,8 +24,9 @@ internal sealed record PvpProfile(PvpSettings Pvp, MachinistTriggerSettings Mach
         using var input = new StringReader(json);
         using var reader = new JsonTextReader(input) { MaxDepth = 32, DateParseHandling = DateParseHandling.None };
         var root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-        if (reader.Read() || root.Value<string>("Format") != Format || root["Pvp"] is not JObject pvp ||
-            pvp.Value<int>("Schema") != 2 || root["Machinist"] is not JObject mch)
+        if (reader.Read() || root["Format"]?.Type != JTokenType.String || (string?)root["Format"] != Format ||
+            root["Pvp"] is not JObject pvp || !JToken.DeepEquals(pvp["Schema"], new JValue(PvpSettings.CurrentSchema)) ||
+            root["Machinist"] is not JObject mch)
             throw new InvalidDataException("Invalid PvP profile.");
         var serializer = JsonSerializer.Create(new() { TypeNameHandling = TypeNameHandling.None,
             MetadataPropertyHandling = MetadataPropertyHandling.Ignore, MaxDepth = 32 });

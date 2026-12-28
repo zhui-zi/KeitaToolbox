@@ -13,20 +13,6 @@ internal sealed unsafe partial class PvpFeature
     private readonly PvpObjectives objectives = new();
     private long nextScore;
     private readonly List<(float X, float Y, string Text)> scoreTexts = new(32);
-    private readonly record struct RadarView(Vector2 Min, Vector2 Max, Vector2 Origin, float Multiplier,
-        float Angle, bool Round)
-    {
-        internal Vector2 Transform(Vector2 delta)
-        {
-            var (s, c) = MathF.SinCos(Angle);
-            var p = Origin + Multiplier * new Vector2(delta.X * c - delta.Y * s, delta.X * s + delta.Y * c);
-            if (!Round) return p;
-            var center = (Min + Max) / 2;
-            var radius = (Max.X - Min.X) / 2 - 7;
-            return Vector2.DistanceSquared(center, p) > radius * radius ? center + Vector2.Normalize(p - center) * radius : p;
-        }
-    }
-
     private void ResetMaps()
     {
         ClearCrystalMap();
@@ -40,7 +26,7 @@ internal sealed unsafe partial class PvpFeature
     private static Vector2 Center(AtkResNode* node, float scale)
         => Screen(node) + new Vector2(node->Width, node->Height) * (scale * 0.5f);
 
-    private static RadarView? GetRadar(AgentMap* map, PvpRadarSettings opt, bool mini)
+    private static PvpRadarView? GetRadar(AgentMap* map, PvpRadarSettings opt, bool mini)
     {
         Vector2 min, max, origin;
         float scale, angle = 0;
@@ -59,7 +45,7 @@ internal sealed unsafe partial class PvpFeature
             origin = middle;
             if (!nav->NorthLockedUp && nav->CompassFrame != null) angle = nav->CompassFrame->Rotation;
             var zoom = nav->MarkerPositionScaling > 0 ? nav->MarkerPositionScaling : ui->MarkerPositionScaling;
-            scale = ui->Scale * zoom;
+            scale = ui->Scale * zoom * map->CurrentMapSizeFactorFloat;
         }
         else
         {
@@ -93,9 +79,9 @@ internal sealed unsafe partial class PvpFeature
         if (combat.Duty == PvpDuty.Frontline && combat.Now >= nextScore)
         {
             nextScore = combat.Now + 350;
-            objectives.Begin();
             if (map->CurrentMapId == map->SelectedMapId)
             {
+                objectives.Begin();
                 var count = Math.Min(map->MapMarkers.Length, map->MapMarkerCount);
                 for (var i = 0; i < count; i++)
                 {
@@ -105,6 +91,7 @@ internal sealed unsafe partial class PvpFeature
                     objectives.Observe(territory, marker.IconId, marker.X, marker.Y, text, combat.Now);
                 }
             }
+            else objectives.Advance(combat.Now);
             if (score) ReadScore();
         }
         if (score) DrawScore();
@@ -133,9 +120,9 @@ internal sealed unsafe partial class PvpFeature
         draw.AddText(font, size, p, label.CustomColor ? ImGui.GetColorU32(label.Color) : 0xffffffff, text);
     }
 
-    private void DrawRadar(RadarView view, PvpRadarSettings opt, bool iconsOnly, bool forceIcons)
+    private void DrawRadar(PvpRadarView view, PvpRadarSettings opt, bool iconsOnly, bool forceIcons)
     {
-        var draw = ImGui.GetForegroundDrawList();
+        var draw = ImGui.GetBackgroundDrawList();
         draw.PushClipRect(view.Min, view.Max, true);
         try
         {
@@ -205,21 +192,8 @@ internal sealed unsafe partial class PvpFeature
             {
                 var owner = PvpObjectives.Faction(label);
                 if (owner < 0 || objectives.Scores[owner] != null) continue;
-                var score = PvpObjectives.Score(label);
-                if (!score.HasValue)
-                {
-                    var closest = 240f;
-                    foreach (var (nx, ny, candidate) in scoreTexts)
-                    {
-                        if (PvpObjectives.Faction(candidate) >= 0 || MathF.Abs(y - ny) > 10 ||
-                            !int.TryParse(candidate, out var n) || n is < 0 or > 3000) continue;
-                        var dx = nx - x;
-                        if (dx < 0 || dx >= closest) continue;
-                        score = n;
-                        closest = dx;
-                    }
-                }
-                objectives.Scores[owner] = score;
+                objectives.Scores[owner] = PvpObjectives.Score(label) ??
+                    PvpObjectives.NearbyScore(scoreTexts, x, y, ui->Scale);
             }
         }
     }

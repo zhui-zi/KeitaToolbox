@@ -366,4 +366,19 @@ public sealed class PvpIntegrationTests
         o.Reset();
         Assert.IsNull(o.Pending[2]);
     }
+
+    [TestMethod]
+    public void GroundMirrorOnlyAcceptsAnActualGroundPointOrAnExplicitFallback()
+    {
+        var settings = new PvpAssist();
+        var target = Actor(2, x: 12, z: 13);
+        var origin = new Vector3(4, 0, 5);
+        var action = new PvpShape(29415, 1, 30, 0, 0);
+        var ground = new PvpShape(29412, 7, 25, 5, 0, Ground: true, Hostile: false);
+        Assert.AreEqual(target.Position, settings.MirrorPoint(ground, action, origin, Vector3.Zero, target));
+        settings.Fallback = false;
+        Assert.IsNull(settings.MirrorPoint(ground, action, origin, Vector3.Zero, target));
+        Assert.AreEqual(Vector3.Zero, settings.MirrorPoint(ground, ground, origin, Vector3.Zero, target));
+        Assert.AreEqual(origin, settings.MirrorPoint(ground with { Range = 0 }, action, origin, null, null));
+    }
 }

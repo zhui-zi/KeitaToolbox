@@ -6,6 +6,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Interface.Textures;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using Control = FFXIVClientStructs.FFXIV.Client.Game.Control.Control;
 using NativeObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace KeitaToolbox;
@@ -178,10 +179,11 @@ internal sealed unsafe partial class PvpFeature
     {
         var vp = ImGui.GetMainViewport();
         var center = vp.Pos + vp.Size / 2;
-        var front = Plugin.GameGui.WorldToScreen(position, out var screen, out _);
-        var delta = (screen - center) * (front ? 1 : -1);
-        if (!float.IsFinite(delta.LengthSquared()) || delta.LengthSquared() < 1) return;
-        var direction = Vector2.Normalize(delta);
+        var control = Control.Instance();
+        if (control == null) return;
+        var clip = Vector4.Transform(new Vector4(position, 1), control->ViewProjectionMatrix);
+        var direction = PvpGeometry.EdgeDirection(clip, vp.Size);
+        if (direction == Vector2.Zero) return;
         var half = vp.Size * 0.5f - new Vector2(size * 2 + 14);
         var tip = center + direction * MathF.Min(half.X / MathF.Max(MathF.Abs(direction.X), 0.0001f),
             half.Y / MathF.Max(MathF.Abs(direction.Y), 0.0001f));

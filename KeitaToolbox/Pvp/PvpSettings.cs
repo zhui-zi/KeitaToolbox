@@ -9,7 +9,8 @@ namespace KeitaToolbox;
 [Newtonsoft.Json.JsonConverter(typeof(PvpSettingsConverter))]
 public sealed class PvpSettings
 {
-    public int Schema = 2;
+    internal const int CurrentSchema = 2;
+    public int Schema = CurrentSchema;
     public bool Paused, FastScan, Log, PauseWithOtherPlugins;
     public PvpMarkSettings Marks = new();
     public PvpLbSettings Limit = new();
@@ -25,6 +26,7 @@ public sealed class PvpSettings
 
     internal void Normalize()
     {
+        Schema = CurrentSchema;
         Marks ??= new();
         Limit ??= new();
         Survival ??= new();
@@ -108,7 +110,7 @@ public sealed class PvpSurvival
         Reapply = Math.Clamp(Reapply, 0, 120);
         CounterJobs ??= [];
         CounterStatuses ??= [];
-        Responses ??= [];
+        Responses = (Responses ?? []).Where(id => id != 0).Distinct().ToList();
         Overrides ??= [];
         foreach (var (key, value) in Overrides.ToArray())
             if (value == null) Overrides.Remove(key);
@@ -223,6 +225,15 @@ public sealed class PvpRotationSettings
         stopped || OnlyCombat && !inCombat || OnlyInDuty && (training || duty == PvpDuty.Other) ||
         !training && (Duties & duty) == 0 || Jobs.GetValueOrDefault(job)?.Disabled == true ? PvpRunMode.Off : Mode;
 
+    internal bool ToggleAction(uint job, uint id)
+    {
+        var global = Disabled.Remove(id);
+        var local = Jobs.GetValueOrDefault(job)?.DisabledSkills.Remove(id) == true;
+        if (global || local) return true;
+        Disabled.Add(id);
+        return false;
+    }
+
     internal PvpJobOptions For(uint job)
     {
         if (!Jobs.TryGetValue(job, out var options)) Jobs[job] = options = new();
@@ -258,6 +269,7 @@ public sealed class PvpJobOptions
     public HashSet<uint> DisabledSkills = [];
     public Dictionary<uint, int> MinTargets = [];
     public Dictionary<uint, int> Defensives = [];
+    public Dictionary<uint, bool> DefenseEnabled = [];
     public int Bloodbath = 75, Smite = 25, Perfectio = 25, Earth = 50, HighHp = 80, LowHp = 50;
     public int Tempera = 80, BurstHp = 55, GuardianHp = 70, HallowedHp = 70, ZoneHp = 50, ShadowHp = 50;
     public bool Jump = true, Dash, MineuchiAny, ImmediateCommunio, FreeBurst = true;
@@ -268,6 +280,9 @@ public sealed class PvpJobOptions
         DisabledSkills ??= [];
         MinTargets ??= [];
         Defensives ??= [];
+        DefenseEnabled ??= [];
+        Defensives.Remove(29711);
+        DefenseEnabled.Remove(29711);
         if (Defensives.Remove(43246, out var bloodbath) && Bloodbath == 75) Bloodbath = bloodbath;
         if (Defensives.Remove(29483, out var earth) && Earth == 50) Earth = earth;
         Bloodbath = Math.Clamp(Bloodbath, 0, 100);

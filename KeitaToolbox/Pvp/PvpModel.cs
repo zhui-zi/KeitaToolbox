@@ -80,7 +80,7 @@ internal sealed class PvpUnit
     internal int EffectiveHp => Hp + (int)((long)MaxHp * Shield / 100);
     internal float Percent => MaxHp > 0 ? 100f * Hp / MaxHp : 100;
     internal float EffectivePercent => MaxHp > 0 ? 100f * EffectiveHp / MaxHp : 100;
-    internal bool Doomed => LossPerSecond > 0 && Hp * 1000L < LossPerSecond * 1200L;
+    internal bool Doomed => LossPerSecond > 0 && EffectiveHp * 1000L < LossPerSecond * 1200L;
     internal Vector2 Xz => new(Position.X, Position.Z);
     internal Vector2 Forward => new(MathF.Sin(Rotation), MathF.Cos(Rotation));
 
@@ -92,12 +92,13 @@ internal sealed class PvpUnit
         return false;
     }
 
-    internal float Remaining(uint id)
+    internal float Remaining(uint id, uint source = 0)
     {
+        var remaining = 0f;
         foreach (var status in Statuses)
-            if (status.Id == id)
-                return status.Seconds;
-        return 0;
+            if (status.Id == id && (source == 0 || source == status.Source))
+                remaining = MathF.Max(remaining, status.Seconds);
+        return remaining;
     }
 
     internal bool HasAny(IEnumerable<uint> ids)
@@ -111,8 +112,8 @@ internal sealed class PvpUnit
 internal sealed class PvpMotion
 {
     private Vector2 origin, viewer;
-    private long sampled, hpAt;
-    private int hp;
+    private long sampled, lastHpSample;
+    private readonly Queue<(long At, int Hp)> hp = new(10);
     private float speed;
     private bool initialized;
     internal long LastSeen { get; private set; }
@@ -140,17 +141,30 @@ internal sealed class PvpMotion
             sampled = now;
         }
         unit.Approach = speed;
-        if (reset || now - hpAt > 1000 || unit.Hp > hp)
+        if (reset || now < lastHpSample) hp.Clear();
+        while (hp.TryPeek(out var sample) && now - sample.At > 1000) hp.Dequeue();
+        if (hp.TryPeek(out var first) && unit.Hp > first.Hp) hp.Clear();
+        if (hp.Count == 0 || now - lastHpSample >= 125)
         {
-            hp = unit.Hp;
-            hpAt = now;
+            hp.Enqueue((now, unit.Hp));
+            lastHpSample = now;
         }
-        unit.LossPerSecond = now - hpAt >= 250 ? (int)((hp - unit.Hp) * 1000L / (now - hpAt)) : 0;
+        var start = hp.Peek();
+        var elapsed = now - start.At;
+        unit.LossPerSecond = elapsed >= 250 ? (int)((start.Hp - unit.Hp) * 1000L / elapsed) : 0;
     }
 }
 
 internal static class PvpGeometry
 {
+    internal static Vector2 EdgeDirection(Vector4 clip, Vector2 viewport)
+    {
+        // Normalization cancels the absolute perspective divisor, even on the camera plane.
+        var delta = new Vector2(clip.X, clip.W < 0 ? MathF.Max(-clip.Y, -clip.W) : -clip.Y) * viewport;
+        var length = delta.LengthSquared();
+        return float.IsFinite(length) && length > 0.000001f ? Vector2.Normalize(delta) : Vector2.Zero;
+    }
+
     internal static bool Hits(Vector2 aim, Vector2 offset, int shape, float reach, float width = 0, bool bothWays = false)
     {
         if (shape == 11)
@@ -160,25 +174,26 @@ internal static class PvpGeometry
             var across = MathF.Abs(axis.X * offset.Y - axis.Y * offset.X);
             return MathF.Max(length, across) <= reach && MathF.Min(length, across) <= width / 2;
         }
-        if (offset.LengthSquared() > reach * reach) return false;
-        if (shape is not (3 or 4 or 12)) return true;
-        if (aim.LengthSquared() < 0.001f) return false;
+        if (shape is not (3 or 4 or 12 or 13)) return offset.LengthSquared() <= reach * reach;
+        if (aim.LengthSquared() < 0.001f) return offset.LengthSquared() < 0.001f;
         var direction = Vector2.Normalize(aim);
         var along = Vector2.Dot(direction, offset);
-        if (shape == 4)
-            return (bothWays || along >= 0) && MathF.Abs(direction.X * offset.Y - direction.Y * offset.X) <= width / 2;
-        return along >= offset.Length() * 0.5f;
+        if (shape is 4 or 12)
+            return (bothWays || along >= 0) && MathF.Abs(along) <= reach &&
+                MathF.Abs(direction.X * offset.Y - direction.Y * offset.X) <= width / 2;
+        return offset.LengthSquared() <= reach * reach && along >= offset.Length() * 0.5f;
     }
 
     internal static (PvpUnit? Target, int Count) Cluster(IReadOnlyList<PvpUnit> enemies, float range,
         float radius, float height, int minimum, Func<PvpUnit, bool>? eligible = null, bool allowUnmarked = false,
-        Func<PvpUnit, bool>? center = null)
+        Func<PvpUnit, bool>? center = null, bool includeTargetRadius = false)
     {
         PvpUnit? best = null;
         var count = 0;
         foreach (var candidate in enemies)
         {
-            if (!candidate.Available || !candidate.Enemy || candidate.Distance > range || MathF.Abs(candidate.Height) > height ||
+            if (!candidate.Available || !candidate.Enemy || candidate.Distance > range + (includeTargetRadius ? candidate.Radius : 0) ||
+                MathF.Abs(candidate.Height) > height ||
                 center != null && !center(candidate) || !allowUnmarked && eligible != null && !eligible(candidate)) continue;
             var hits = 0;
             foreach (var other in enemies)

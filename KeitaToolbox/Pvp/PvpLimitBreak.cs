@@ -136,6 +136,7 @@ internal readonly record struct PvpShape(uint Id, int Type, float Range, float R
     bool CanSelf = false, bool Limit = false)
 {
     internal bool SelfArea => !Hostile && Range <= 0 && Radius > 0;
+    internal bool FromSelf => SelfArea || Ground && Range <= 0 || Type is 3 or 4 or 12 or 13;
     internal bool RequiresStillness => Cast && Id is not (29391 or 29402);
     internal bool Aoe => Radius > 0 && Type != 1;
     internal bool EnemyArea => Aoe && (Hostile || Ground && Id is not (29237 or 29266 or 29267 or 29513) ||
@@ -207,13 +208,17 @@ internal static class PvpLimitBreak
         PvpShape shape, PvpLbSettings cfg, uint current, Func<PvpUnit, bool>? reachable = null,
         bool explicitDirection = false)
     {
+        // Sky High starts the sequence. Its landing action has a ten-yalm radius.
+        if (shape.Id == 29497) shape = shape with { Type = 2, Radius = 10, Range = 0, Hostile = false };
         var rule = cfg.For(self.Job);
         var offense = rule.Mode == PvpLbMode.Offensive && !explicitDirection;
         var manual = offense && !cfg.AutoTarget;
         var scan = offense ? cfg.Range : MathF.Max(cfg.Range, MathF.Max(rule.AllyRadiusYalms, rule.EnemyRadiusYalms));
-        bool Eligible(PvpUnit e) => e.Available && e.Enemy && (manual || e.Distance <= scan) &&
+        var piercesGuard = shape.Id is 29083 or 29485 or 29515 or 29516 or 29537;
+        bool Hittable(PvpUnit e) => e.Available && e.Enemy && (piercesGuard || !cfg.SkipGuard || !e.Guard) &&
+            (!cfg.SkipImmune || !e.Immune);
+        bool Eligible(PvpUnit e) => Hittable(e) && (manual || e.Distance <= scan) &&
             (!offense || rule.Below(e)) && (manual || !cfg.SkipDoomed || !e.Doomed) &&
-            (!cfg.SkipGuard || !e.Guard) && (!cfg.SkipImmune || !e.Immune) &&
             !cfg.Blocklist.Contains(e.Name, StringComparer.OrdinalIgnoreCase);
 
         var optimize = cfg.DirectionAction(self.Job) == shape.Id;
@@ -232,9 +237,8 @@ internal static class PvpLimitBreak
                 return new PvpAim(self, 0, shape.Ground ? self.Position : null);
         }
 
-        var maximum = shape.Range > 0 ? shape.Range : cfg.Range;
-        if (!manual) maximum = MathF.Min(cfg.Range, maximum);
-        if (shape.SelfArea) maximum = shape.Radius;
+        var maximum = MathF.Min(cfg.Range, shape.SelfArea ? shape.Radius : shape.Range > 0 ? shape.Range : cfg.Range);
+        var fixedFacing = shape.Id == 29097 && !optimize;
         var mode = self.Job == 32 ? cfg.KnightMode : cfg.WarriorMode;
         var need = optimize ? cfg.Minimum : shape.Aoe && !manual ? rule.MinEnemiesInAoe : 1;
         PvpUnit? best = null;
@@ -243,18 +247,21 @@ internal static class PvpLimitBreak
         {
             if (manual && e.Id != current || !Eligible(e) || e.Distance > maximum ||
                 reachable != null && !reachable(e)) continue;
-            var aim = e.Xz - self.Xz;
+            if (shape.FromSelf && MathF.Abs(e.Height - self.Height) > 5) continue;
+            var aim = fixedFacing ? self.Forward : e.Xz - self.Xz;
+            if (fixedFacing && !PvpGeometry.Hits(aim, e.Xz - self.Xz, shape.Type, shape.Radius, shape.Width, true)) continue;
             if (optimize && (mode == 0 && e.Id != current || mode == 1 && Vector2.Dot(aim, self.Forward) < 0))
                 continue;
             var hits = 1;
             if (shape.Aoe && (!manual || optimize))
             {
                 hits = 0;
+                var origin = shape.FromSelf ? self : e;
                 foreach (var other in enemies)
                 {
-                    if (optimize ? !other.Available || !other.Enemy : !Eligible(other)) continue;
-                    var offset = other.Xz - (shape.SelfArea || shape.Type is 3 or 4 or 12 ? self.Xz : e.Xz);
-                    if (PvpGeometry.Hits(aim, offset, shape.Type, shape.Radius, shape.Width, self.Job == 32))
+                    if (MathF.Abs(other.Height - origin.Height) > 5 ||
+                        (optimize ? !Hittable(other) || other.Immune : !Eligible(other))) continue;
+                    if (PvpGeometry.Hits(aim, other.Xz - origin.Xz, shape.Type, shape.Radius, shape.Width, shape.Id == 29097))
                         hits++;
                 }
             }

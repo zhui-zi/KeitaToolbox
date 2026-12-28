@@ -147,4 +147,103 @@ public sealed class PvpProfileTests
         b.Units[2].Name = b.Enemies[0].Name;
         Assert.AreSame(b.Units[2], focus.Resolve(b.Units, b.Self.Id, true));
     }
+
+    [TestMethod]
+    public void NullSectionsDoNotTriggerLegacyConversionOrBlockNormalization()
+    {
+        var settings = JsonConvert.DeserializeObject<PvpSettings>("""
+            {"Schema":null,"Finish":null,"Radar":null,"Rotation":{"Mode":1},"Survival":{"Guard":true}}
+            """)!;
+        Assert.AreEqual(2, settings.Schema);
+        Assert.AreEqual(PvpRunMode.Auto, settings.Rotation.Mode);
+        Assert.IsTrue(settings.Survival.Guard);
+        Assert.AreEqual(25, settings.Finish.SmitePercent);
+        var old = JsonConvert.DeserializeObject<PvpSettings>("""
+            {"Schema":null,"Enabled":true,"Finish":{"SmitePercent":false,"SmiteHp":40,"SmiteAbsolute":null}}
+            """)!;
+        Assert.IsFalse(old.Finish.SmitePercentage);
+        Assert.AreEqual(40, old.Finish.SmitePercent);
+        Assert.AreEqual(10000, old.Finish.SmiteHp);
+    }
+
+    [TestMethod]
+    public void LegacySparseSettingsKeepDefaultsAndNeverTurnSharingOn()
+    {
+        var p = JsonConvert.DeserializeObject<PvpSettings>("""
+            {"Enabled":false,"Finish":{"SmitePercent":true},"Marks":{"Share":false,"Cluster":true},
+             "Sync":{"Enabled":true,"Aoe":true},"Limit":{"Jobs":{"31":{"Hp":47},"19":{"UseGlobal":true}}}}
+            """)!;
+        Assert.IsTrue(p.Marks.LocalOnly);
+        Assert.IsFalse(p.Marks.Cluster || p.Assist.Sync || p.Assist.Aoe);
+        Assert.AreEqual(PvpAoeMode.Full, p.Rotation.Aoe);
+        Assert.AreEqual(25, p.Finish.SmitePercent);
+        Assert.AreEqual(10000, p.Finish.SmiteHp);
+        Assert.AreEqual(PvpThreshold.Percent, p.Limit.Global.EnemyHpMode);
+        Assert.AreEqual(PvpThreshold.Percent, p.Limit.For(31).EnemyHpMode);
+        Assert.AreEqual(47, p.Limit.For(31).EnemyHpPercent);
+        Assert.AreEqual(18000, p.Limit.For(32).EnemyHpAbsolute);
+        Assert.AreSame(p.Limit.Global, p.Limit.For(19));
+    }
+
+    [TestMethod]
+    public void InvalidHeaderTokensAreRejectedAndLocalSchemaDriftIsRepaired()
+    {
+        foreach (var token in new[] { "[]", "{}", "null", "true", "2.0", "\"2\"", "9223372036854775808" })
+            Assert.ThrowsExactly<InvalidDataException>(() => PvpProfile.Parse(
+                "{\"Format\":\"KeitaToolbox.PvP/2\",\"Pvp\":{\"Schema\":" + token + "},\"Machinist\":{}}"));
+        Assert.ThrowsExactly<InvalidDataException>(() => PvpProfile.Parse("""
+            {"Format":{},"Pvp":{"Schema":2},"Machinist":{}}
+            """));
+        var p = new PvpSettings { Schema = 9 };
+        p.Normalize();
+        Assert.AreEqual(2, p.Schema);
+        p.Schema = 1;
+        Assert.AreEqual(2, PvpProfile.Parse(new PvpProfile(p, new()).ToJson()).Pvp.Schema);
+    }
+
+    [TestMethod]
+    public void DefensiveThresholdsKeepTheirToggleAndResetAllFallbacks()
+    {
+        var p = new PvpSettings();
+        var o = p.Rotation.For(42);
+        var row = PvpDefense.All.Single(r => r.Action == 39211);
+        o.Tempera = 66;
+        p.Survival.Overrides[39211] = new() { Enabled = true, Percent = 53 };
+        row.Set(p, 42, false, 38);
+        Assert.AreEqual((false, 38), row.Resolve(p.Survival, o));
+        row.Set(p, 42, true, 0);
+        p = PvpProfile.Parse(new PvpProfile(p, new()).ToJson()).Pvp;
+        o = p.Rotation.For(42);
+        Assert.AreEqual((true, 0), row.Resolve(p.Survival, o));
+        Assert.IsTrue(row.Reset(p, 42));
+        Assert.IsFalse(row.Reset(p, 42));
+        Assert.AreEqual((false, 80), row.Resolve(p.Survival, o));
+        var heal = PvpDefense.All.Single(r => r.Action == 29711);
+        o.Defensives[29711] = 80;
+        heal.Set(p, 42, true, 67);
+        Assert.AreEqual((true, 67), heal.Resolve(p.Survival, o));
+        Assert.AreEqual((true, 67), heal.Resolve(p.Survival, null));
+        p.Normalize();
+        Assert.IsFalse(o.Defensives.ContainsKey(29711));
+    }
+
+    [TestMethod]
+    public void CommandsToggleEffectiveJobStateAndResponseOrderIsStable()
+    {
+        var p = new PvpSettings();
+        var r = p.Rotation;
+        r.For(31).DisabledSkills.Add(43251);
+        r.For(23).DisabledSkills.Add(43251);
+        Assert.IsTrue(r.ToggleAction(31, 43251));
+        Assert.IsFalse(r.Disabled.Contains(43251) || r.For(31).DisabledSkills.Contains(43251));
+        Assert.IsTrue(r.For(23).DisabledSkills.Contains(43251));
+        Assert.IsFalse(r.ToggleAction(31, 43251));
+        Assert.IsTrue(r.ToggleAction(23, 43251));
+        Assert.IsFalse(r.Disabled.Contains(43251) || r.For(23).DisabledSkills.Contains(43251));
+        p.Survival.Responses = [43254, 41510, 0, 43254];
+        r.For(31).MinTargets[29412] = 48;
+        p.Normalize();
+        CollectionAssert.AreEqual(new uint[] { 43254, 41510 }, p.Survival.Responses);
+        Assert.AreEqual(48, r.For(31).MinTargets[29412]);
+    }
 }

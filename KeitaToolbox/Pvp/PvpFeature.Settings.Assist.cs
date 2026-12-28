@@ -56,7 +56,7 @@ internal sealed unsafe partial class PvpFeature
             Toggle("等待名单成员存活且可选中再出手", ref a.HostGate);
             if (a.HostGate) Toggle("手动使用列表内的非地面技能也要等队友", ref a.ManualGate);
             Hint("只检查名单和视线，无法读取队友冷却。成员缺失或同名时会暂缓已勾选的技能。");
-            People("Members", a.Members);
+            People("Members", a.Members, PvpAssist.MemberLimit);
         }
         else
         {

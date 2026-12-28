@@ -9,17 +9,17 @@ internal sealed unsafe partial class PvpFeature
 {
     private readonly Dictionary<uint, Vector2> mapPins = [];
     private readonly List<PvpMapAnchor> mapAnchors = new(8);
-    private RadarView? crystalView;
+    private PvpMapCalibration? crystalFit;
     private nint lastCrystalMap;
     private long nextCalibration;
     private int crystalMatches;
-    private Vector2 crystalOrigin;
+    private Vector2 crystalOrigin, crystalMax;
 
     private void ClearCrystalMap()
     {
         lastCrystalMap = 0;
         nextCalibration = crystalMatches = 0;
-        crystalView = null;
+        crystalFit = null;
         mapPins.Clear();
         mapAnchors.Clear();
     }
@@ -38,14 +38,15 @@ internal sealed unsafe partial class PvpFeature
         var min = Screen(root);
         var max = min + new Vector2(root->Width, root->Height) * map->Scale;
         if (lastCrystalMap != (nint)root || combat.Now >= nextCalibration || min != crystalOrigin ||
-            crystalView is { } prior && prior.Max != max)
+            crystalMax != max)
         {
             lastCrystalMap = (nint)root;
             crystalOrigin = min;
+            crystalMax = max;
             nextCalibration = combat.Now + 150;
             mapPins.Clear();
             mapAnchors.Clear();
-            crystalView = null;
+            crystalFit = null;
             crystalMatches = 0;
             var budget = 1200;
             CollectMapPins(&map->UldManager, min, max, map->Scale, 0, ref budget);
@@ -69,10 +70,11 @@ internal sealed unsafe partial class PvpFeature
                 var local = fit.Project(combat.Self.Xz);
                 if (local.X < min.X || local.Y < min.Y || local.X > max.X || local.Y > max.Y) return;
                 crystalMatches = fit.Matches;
-                crystalView = new(min, max, local, fit.Scale, fit.Axis * MathF.PI / 2, false);
+                crystalFit = fit;
             }
         }
-        if (crystalView is { } view) DrawRadar(view, opt, true, true);
+        if (crystalFit is { } calibration)
+            DrawRadar(calibration.View(min, max, combat.Self.Xz), opt, true, true);
     }
 
     private void CollectMapPins(AtkUldManager* manager, Vector2 min, Vector2 max, float scale, int depth, ref int budget)

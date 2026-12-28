@@ -4,6 +4,20 @@ using System.Numerics;
 
 namespace KeitaToolbox;
 
+internal readonly record struct PvpRadarView(Vector2 Min, Vector2 Max, Vector2 Origin, float Multiplier,
+    float Angle, bool Round)
+{
+    internal Vector2 Transform(Vector2 delta)
+    {
+        var (s, c) = MathF.SinCos(Angle);
+        var p = Origin + Multiplier * new Vector2(delta.X * c - delta.Y * s, delta.X * s + delta.Y * c);
+        if (!Round) return p;
+        var center = (Min + Max) / 2;
+        var radius = (Max.X - Min.X) / 2 - 7;
+        return Vector2.DistanceSquared(center, p) > radius * radius ? center + Vector2.Normalize(p - center) * radius : p;
+    }
+}
+
 internal readonly record struct PvpMapAnchor(Vector2 World, Vector2 Screen, bool Local);
 
 internal readonly record struct PvpMapCalibration(Vector2 Offset, float Scale, int Axis, int Matches)
@@ -17,6 +31,9 @@ internal readonly record struct PvpMapCalibration(Vector2 Offset, float Scale, i
     };
 
     internal Vector2 Project(Vector2 world) => Offset + Scale * Rotate(world, Axis);
+
+    internal PvpRadarView View(Vector2 min, Vector2 max, Vector2 self) =>
+        new(min, max, Project(self), Scale, Axis * MathF.PI / 2, false);
 
     internal static PvpMapCalibration? Fit(IReadOnlyList<PvpMapAnchor> anchors, float tolerance = 8)
     {

@@ -11,6 +11,7 @@ public enum PvpGroundMode { Exact, Ground, SourceHeight, CasterHeight, Auto }
 [Serializable]
 public sealed class PvpAssist
 {
+    internal const int MemberLimit = 8;
     public bool Aoe, Sync, Host, ManualGate;
     public bool CheckCaster = true, CheckMirror = true, HostGate = true, LimitRange = true, Fallback = true;
     public int Retries = 2, RetryMs = 300;
@@ -49,7 +50,7 @@ public sealed class PvpAssist
     {
         Source ??= "";
         Members = (Members ?? []).Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(MemberLimit).ToList();
         GroundOverrides ??= [];
         Mappings ??= [];
         Actions ??= [];
@@ -98,6 +99,13 @@ public sealed class PvpAssist
         return true;
     }
 
+    internal Vector3? MirrorPoint(PvpShape destination, PvpShape source, Vector3 self, Vector3? point, PvpUnit? target)
+    {
+        if (destination.Range <= 0) return self;
+        if (source.Ground && point.HasValue) return point;
+        return Fallback && target is { Available: true } ? target.Position : null;
+    }
+
     internal Vector3? Placement(Vector3 caster, Vector3 source, Vector3 point, uint id, float range,
         Func<Vector3, Vector3?> floor)
     {
@@ -131,7 +139,7 @@ public sealed class PvpAssist
 internal static class PvpAoe
 {
     internal static PvpAim? Solve(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpShape shape,
-        int minimum, float maxHeight, Func<PvpUnit, bool>? valid = null)
+        int minimum, float maxHeight, Func<PvpUnit, bool>? valid = null, Func<PvpAim, bool>? reachable = null)
     {
         PvpAim? best = null;
         var distance = float.MaxValue;
@@ -140,7 +148,7 @@ internal static class PvpAoe
         var limit = reach + shape.Radius + self.Radius;
         foreach (var unit in enemies)
             if (unit.Enemy && unit.Available && unit.Distance <= limit + unit.Radius &&
-                MathF.Abs(unit.Height) <= maxHeight && (valid == null || valid(unit))) candidates.Add(unit);
+                (valid == null || valid(unit))) candidates.Add(unit);
         if (candidates.Count < minimum) return null;
         void Evaluate(PvpUnit primary, Vector2 point)
         {
@@ -148,16 +156,19 @@ internal static class PvpAoe
             if (shape.Ground && (shape.Range <= 0 ? aim.LengthSquared() > 0.001f :
                     aim.LengthSquared() > shape.Range * shape.Range + 0.001f)) return;
             var hits = 0;
-            var origin = shape.SelfArea || shape.Type is 3 or 4 or 12 ? self.Xz : point;
+            var origin = shape.FromSelf ? self.Xz : point;
+            var height = shape.FromSelf ? self.Height : primary.Height;
             foreach (var unit in candidates)
-                if (PvpGeometry.Hits(aim, unit.Xz - origin, shape.Type, shape.Radius + 0.001f,
-                    shape.Width, shape.Id == 29097)) hits++;
+                if (MathF.Abs(unit.Height - height) <= maxHeight &&
+                    PvpGeometry.Hits(aim, unit.Xz - origin, shape.Type, shape.Radius + 0.001f, shape.Width, shape.Id == 29097)) hits++;
             var displacement = aim.LengthSquared();
             if (hits < minimum || best is { } old && (old.Hits > hits || old.Hits == hits &&
                 (old.Target.EffectiveHp < primary.EffectiveHp ||
                     old.Target.EffectiveHp == primary.EffectiveHp && distance <= displacement))) return;
-            best = new PvpAim(primary, hits, shape.Ground
+            var plan = new PvpAim(primary, hits, shape.Ground
                 ? shape.Range <= 0 ? self.Position : new Vector3(point.X, primary.Position.Y, point.Y) : null);
+            if (reachable != null && !reachable(plan)) return;
+            best = plan;
             distance = displacement;
         }
 

@@ -75,13 +75,13 @@ internal static class PvpSelection
         bool Marked(PvpUnit e) => Valid(e) && ZantetsukenKills(e, self.Id);
         if (cfg.Samurai == PvpSamurai.Multi)
             return PvpGeometry.Cluster(enemies, cfg.SamuraiRange + self.Radius, cfg.Radius, 5,
-                cfg.Minimum, Marked, cfg.UnmarkedCenter, e => Valid(e) && ready(e)).Target;
+                cfg.Minimum, Marked, cfg.UnmarkedCenter, e => Valid(e) && ready(e), includeTargetRadius: true).Target;
         if (cfg.Samurai != PvpSamurai.Single) return null;
         PvpUnit? best = null;
         foreach (var e in enemies)
             if (Marked(e) && e.Distance <= cfg.SamuraiRange + self.Radius + e.Radius && ready(e) &&
-                (best == null || e.Remaining(3202) < best.Remaining(3202) ||
-                 e.Remaining(3202) == best.Remaining(3202) && e.Distance < best.Distance))
+                (best == null || e.Remaining(3202, self.Id) < best.Remaining(3202, self.Id) ||
+                 e.Remaining(3202, self.Id) == best.Remaining(3202, self.Id) && e.Distance < best.Distance))
                 best = e;
         return best;
     }
@@ -154,9 +154,9 @@ internal readonly record struct PvpEvent(uint Caster, uint Target, uint Action, 
 internal sealed class PvpThreats
 {
     private long guardAt, guardUntil, purifyAt, purifyUntil, healUntil;
-    private long activeAt;
-    private uint activeId;
-    private bool held;
+    private readonly Dictionary<(uint Status, uint Source), long> controls = [];
+    private readonly List<(uint Status, uint Source)> expired = [];
+    private bool preventive;
     private uint dragoon;
     private long dragoonAt;
 
@@ -175,14 +175,15 @@ internal sealed class PvpThreats
         var special = targetsSelf && cfg.PurifyActions.Contains(hit.Action) &&
             (hit.Action != 29081 || cfg.FastBlota) && (hit.Action != 41509 || cfg.FastReply);
         if (!area && !special && !(targetsSelf && cfg.PrePurify && hit.Status != 0 && cfg.PurifyStatuses.Contains(hit.Status))) return;
-        purifyAt = hit.Time + (area ? Random.Shared.Next(cfg.AoeMinMs, cfg.AoeMaxMs + 1) :
-            special ? cfg.SpecialDelay : Random.Shared.Next(cfg.PurifyMin, cfg.PurifyMax + 1));
+        preventive = area || cfg.PrePurify;
+        purifyAt = hit.Time + (area ? Delay(cfg.AoeMinMs, cfg.AoeMaxMs) :
+            special ? cfg.SpecialDelay : Delay(cfg.PurifyMin, cfg.PurifyMax));
         purifyUntil = purifyAt + 800;
     }
 
     internal bool NeedGuard(PvpUnit self, IReadOnlyList<PvpUnit> enemies, PvpSurvival cfg, long now)
     {
-        if (self.Guard || self.Has(3021) || self.Has(1303) || self.Has(3039)) return false;
+        if (self.Guard || self.Has(1302) || self.Has(3021) || self.Has(1303) || self.Has(3039)) return false;
         if (self.Percent <= cfg.GuardHp || now >= guardAt && now < guardUntil) return true;
         uint airborne = 0;
         foreach (var e in enemies)
@@ -199,25 +200,40 @@ internal sealed class PvpThreats
         return dragoon != 0 && now >= dragoonAt;
     }
 
+    private static int Delay(int min, int max)
+    {
+        min = Math.Clamp(min, 0, 5000);
+        return Random.Shared.Next(min, Math.Clamp(max, min, 5000) + 1);
+    }
+
+    internal static bool ImmuneToControl(PvpUnit unit) =>
+        unit.Guard || unit.Has(3248) || unit.Has(1303) || unit.Has(1320) || unit.Has(4096);
+
+    internal bool CanPrevent(long now) => preventive && now >= purifyAt && now < purifyUntil;
+
     internal bool NeedPurify(PvpUnit self, PvpSurvival cfg, long now)
     {
-        if (self.Has(3248) || self.Guard)
+        if (ImmuneToControl(self))
         {
-            activeId = 0;
+            controls.Clear();
             purifyUntil = 0;
             return false;
         }
-        uint status = 0;
+        expired.Clear();
+        foreach (var key in controls.Keys)
+            if (!cfg.PurifyStatuses.Contains(key.Status) || !self.Has(key.Status, key.Source)) expired.Add(key);
+        foreach (var key in expired) controls.Remove(key);
+
+        var needed = now >= purifyAt && now < purifyUntil;
         foreach (var s in self.Statuses)
-            if (cfg.PurifyStatuses.Contains(s.Id)) { status = s.Id; break; }
-        if (status != activeId)
         {
-            activeId = status;
-            activeAt = now + Random.Shared.Next(cfg.PurifyMin, cfg.PurifyMax + 1);
-            held = false;
+            if (!cfg.PurifyStatuses.Contains(s.Id)) continue;
+            var key = (s.Id, s.Source);
+            if (!controls.TryGetValue(key, out var at))
+                controls[key] = at = now + Delay(cfg.PurifyMin, cfg.PurifyMax);
+            if (now >= at && now - at < 1500) needed = true;
         }
-        return !held && status != 0 && now >= activeAt && now < activeAt + 1500 ||
-            now >= purifyAt && now < purifyUntil;
+        return needed;
     }
 
     internal bool NeedHeal(PvpUnit self, PvpSurvival cfg, long now)
@@ -238,17 +254,18 @@ internal sealed class PvpThreats
     {
         if (action == 29054) guardUntil = 0;
         if (action == 29711) healUntil = 0;
-        if (action == 29056)
+        if (action is 29056 or 29400 or 29227 or 29536)
         {
             purifyUntil = 0;
-            held = true;
+            foreach (var key in controls.Keys) controls[key] = long.MaxValue;
         }
     }
 
     internal void Reset()
     {
-        guardAt = guardUntil = purifyAt = purifyUntil = healUntil = activeAt = dragoonAt = 0;
-        activeId = dragoon = 0;
-        held = false;
+        guardAt = guardUntil = purifyAt = purifyUntil = healUntil = dragoonAt = 0;
+        controls.Clear();
+        dragoon = 0;
+        preventive = false;
     }
 }

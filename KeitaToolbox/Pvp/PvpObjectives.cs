@@ -10,6 +10,7 @@ internal readonly record struct PvpPoint(short X, short Y, int Owner, int? Pendi
 internal sealed partial class PvpObjectives
 {
     private readonly Dictionary<(short, short), (uint Icon, long Seen, long? Start)> states = [];
+    private long lastUpdate;
     internal readonly List<PvpPoint> Points = [];
     internal readonly int?[] Scores = new int?[3];
     internal readonly int?[] Pending = new int?[3];
@@ -39,6 +40,51 @@ internal sealed partial class PvpObjectives
                n <= 3000 ? n : null;
     }
 
+    internal static int? NearbyScore(List<(float X, float Y, string Text)> texts, float x, float y, float scale)
+    {
+        var closest = 240f * scale;
+        int? score = null;
+        foreach (var (nx, ny, text) in texts)
+        {
+            var dx = nx - x;
+            if (dx < 0 || dx >= closest || MathF.Abs(y - ny) > 10 * scale ||
+                Faction(text) >= 0 || Score(text) is not { } n) continue;
+            score = n;
+            closest = dx;
+        }
+        return score;
+    }
+
+    internal void Advance(long now)
+    {
+        Array.Clear(Scores);
+        var seconds = (int)((now - lastUpdate) / 1000);
+        if (seconds <= 0) return;
+        lastUpdate += seconds * 1000L;
+        Array.Clear(Pending);
+        for (var i = 0; i < Points.Count; i++)
+        {
+            var point = Points[i];
+            if (point.Seconds is { } remaining) point = point with { Seconds = Math.Max(0, remaining - seconds) };
+            if (states.TryGetValue((point.X, point.Y), out var state) && state.Start is { } start && point.Percent == null)
+            {
+                var estimate = Estimate(state.Icon, start, now);
+                point = point with { Pending = estimate.Pending, Seconds = estimate.Seconds };
+            }
+            Points[i] = point;
+            if (point.Owner >= 0 && point.Pending.HasValue)
+                Pending[point.Owner] = Pending[point.Owner].GetValueOrDefault() + point.Pending.Value;
+        }
+    }
+
+    private static int Total(uint icon) => 80 + (int)((icon - 60585) / 4) * 40;
+
+    private static (int Pending, int Seconds) Estimate(uint icon, long start, long now)
+    {
+        var elapsed = (int)Math.Clamp((now - start) / 1000, 0, 30);
+        return (Total(icon) * (10 - elapsed / 3) / 10, 30 - elapsed);
+    }
+
     internal void Begin()
     {
         Points.Clear();
@@ -49,6 +95,7 @@ internal sealed partial class PvpObjectives
     internal void Observe(uint zone, uint icon, short x, short y, string text, long now)
     {
         if (zone is not (888 or 431)) return;
+        lastUpdate = now;
         var ovoo = zone == 888 && icon is >= 60585 and <= 60596;
         var owner = ovoo ? (int)((icon - 60585) % 4) - 1 : Faction(text);
         var percentMatch = PercentPattern().Match(text);
@@ -65,21 +112,21 @@ internal sealed partial class PvpObjectives
         if (ovoo)
         {
             long? start = null;
-            if (states.TryGetValue((x, y), out var state) && now - state.Seen <= 2000)
+            if (states.TryGetValue((x, y), out var state))
             {
-                if (state.Icon == icon) start = state.Start;
-                else if ((state.Icon - 60585) % 4 == 0 && owner >= 0) start = now;
+                if (state.Icon == icon && (now - state.Seen <= 2000 || now - state.Start <= 30000)) start = state.Start;
+                else if (now - state.Seen <= 2000 && (state.Icon - 60585) % 4 == 0 && owner >= 0) start = now;
             }
             states[(x, y)] = (icon, now, start);
-            var total = 80 + (int)((icon - 60585) / 4) * 40;
+            var total = Total(icon);
             if (owner >= 0)
             {
                 if (percent.HasValue) pending = total * percent.Value / 100;
                 else if (start.HasValue)
                 {
-                    var ticks = Math.Clamp((int)((now - start.Value) / 3000), 0, 10);
-                    pending = total * (10 - ticks) / 10;
-                    seconds ??= Math.Max(0, 30 - (int)((now - start.Value) / 1000));
+                    var estimate = Estimate(icon, start.Value, now);
+                    pending = estimate.Pending;
+                    seconds ??= estimate.Seconds;
                 }
             }
         }
@@ -91,6 +138,7 @@ internal sealed partial class PvpObjectives
     internal void Reset()
     {
         states.Clear();
+        lastUpdate = 0;
         Begin();
     }
 }

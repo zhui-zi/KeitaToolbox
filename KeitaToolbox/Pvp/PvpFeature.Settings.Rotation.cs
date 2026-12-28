@@ -217,6 +217,8 @@ internal sealed unsafe partial class PvpFeature
         Section("职业与技能");
         JobPicker("职业", ref rotationJob);
         ImGui.PushID((int)rotationJob);
+        var previousEdits = edited;
+        edited = false;
         var options = r.Jobs.GetValueOrDefault(rotationJob) ?? new();
         Toggle("停用该职业循环", ref options.Disabled);
         if (!r.Movement) Toggle("该职业单独允许远距离突进与后跳", ref options.AllowMovement);
@@ -234,12 +236,11 @@ internal sealed unsafe partial class PvpFeature
         RotationList("治疗", skills.Healing, options);
         RotationList("能力技", skills.Abilities, options);
         RotationList("战技与魔法", skills.Weaponskills, options);
-        if (Fold("技能禁用列表"))
-        {
-            IdList("当前职业停用技能", options.DisabledSkills);
-            IdList("所有职业停用技能", r.Disabled);
-        }
+        var showDisabled = Fold("技能禁用列表");
+        if (showDisabled) IdList("当前职业停用技能", options.DisabledSkills);
         if (edited) r.Jobs[rotationJob] = options;
+        edited |= previousEdits;
+        if (showDisabled) IdList("所有职业停用技能", r.Disabled);
         ImGui.PopID();
     }
 
@@ -310,11 +311,14 @@ internal sealed unsafe partial class PvpFeature
                         enabled ? 0xffffffff : 0xff777777);
                 ImGui.Dummy(new Vector2(size));
                 ImGui.SameLine();
-                if (Toggle(Name(id) + "###skill", ref enabled))
+                if (ImGui.Checkbox(Name(id) + "###skill", ref enabled))
                 {
-                    if (!enabled) options.DisabledSkills.Add(id);
-                    else if (r.Disabled.Contains(id)) Notice("该技能已在所有职业中禁用，请在下方禁用列表中移除。");
-                    else options.DisabledSkills.Remove(id);
+                    if (r.Disabled.Contains(id))
+                    {
+                        enabled = false;
+                        Notice("该技能已在所有职业中禁用，请在下方禁用列表中移除。");
+                    }
+                    else edited |= enabled ? options.DisabledSkills.Remove(id) : options.DisabledSkills.Add(id);
                 }
                 if (r.Tooltips && ImGui.IsItemHovered())
                     ImGui.SetTooltip($"{id} · {Name(id)}\n{(enabled ? "点击停用此技能" : "点击恢复此技能")}" +
@@ -325,7 +329,7 @@ internal sealed unsafe partial class PvpFeature
                         ImGui.SameLine(left + cell - 82 * scale);
                     var count = options.MinTargets.GetValueOrDefault(id, r.AoeCounts.GetValueOrDefault(id, 1));
                     ImGui.SetNextItemWidth(78 * scale);
-                    if (ImGui.SliderInt("##hits", ref count, 1, 12, "%d 人"))
+                    if (ImGui.SliderInt("##hits", ref count, 1, 48, "%d 人"))
                     {
                         options.MinTargets[id] = count;
                         edited = true;

@@ -122,8 +122,8 @@ internal sealed unsafe partial class PvpFeature
                 var action = FindAction(string.Join(' ', words.Skip(1)));
                 if (action == 0)
                 { Print("请指定本职业的 PvP 技能名或技能编号。"); return; }
-                if (!Config.Rotation.Disabled.Add(action)) Config.Rotation.Disabled.Remove(action);
-                Print($"{Name(action)} 已{(Config.Rotation.Disabled.Contains(action) ? "从循环禁用" : "恢复")}。");
+                var restored = Config.Rotation.ToggleAction(job, action);
+                Print($"{Name(action)} 已{(restored ? "恢复" : "从循环禁用")}。");
                 Plugin.Config.Save();
                 return;
         }
@@ -170,7 +170,7 @@ internal sealed unsafe partial class PvpFeature
         if (uint.TryParse(name, out var id)) return Shape(id).Id == 0 ? 0 : id;
         if (name.Length == 0 || !PvpRotation.Jobs.TryGetValue(job, out var rotation)) return 0;
         foreach (var skill in rotation.Actions.Concat(PvpDefense.All.Where(a => a.Applies(job)).Select(a => a.Action))
-                     .Concat([29054u, 29055u, 29056u, 29057u, 29711u, 29494u]))
+                     .Concat([29054u, 29055u, 29056u, 29057u, 29711u, 29494u, 29513u]))
             if (string.Equals(name, Name(skill), StringComparison.OrdinalIgnoreCase)) return skill;
         return 0;
     }
@@ -205,7 +205,7 @@ internal sealed unsafe partial class PvpFeature
         else id = PvpRequests.Movement(job, verb == "back");
         if (id == 0 || !IsAllowedAction(id) || !optimize &&
             (!PvpRotation.Jobs.TryGetValue(job, out var rotation) ||
-             !rotation.Contains(id) && id is not (29054 or 29055 or 29056 or 29057 or 29711 or 29494) &&
+             !rotation.Contains(id) && id is not (29054 or 29055 or 29056 or 29057 or 29711 or 29494 or 29513) &&
              !PvpDefense.All.Any(a => a.Action == id && a.Applies(job))))
         { Print("当前职业不支持该循环指令或技能。"); return; }
         var now = Environment.TickCount64;
@@ -226,7 +226,7 @@ internal sealed unsafe partial class PvpFeature
             Print("请在可行动的 PvP 区域使用已启用并加入列表的本职业技能。教学模式无法主动施放。");
             return;
         }
-        testPoint = null;
+        Vector3? point = null;
         if (test)
         {
             var range = Shape(id).Range;
@@ -239,11 +239,12 @@ internal sealed unsafe partial class PvpFeature
             { Print("距离或高度无效。"); return; }
             var f = combat.Self.Forward;
             var p = combat.Self.Position;
-            testPoint = opt.Placement(p, p, p + new Vector3(f.X * distance, 0, f.Y * distance), id, range, Floor);
-            if (!testPoint.HasValue) { Print("未找到地面落点。"); return; }
-            testPoint += Vector3.UnitY * height;
-            if (MathF.Abs(testPoint.Value.Y - p.Y) > opt.MaxHeight) { Print("高度超出限制。"); return; }
+            point = opt.Placement(p, p, p + new Vector3(f.X * distance, 0, f.Y * distance), id, range, Floor);
+            if (!point.HasValue) { Print("未找到地面落点。"); return; }
+            point += Vector3.UnitY * height;
+            if (MathF.Abs(point.Value.Y - p.Y) > opt.MaxHeight) { Print("高度超出限制。"); return; }
         }
+        testPoint = point;
         pendingArea = id;
         areaDeadline = Environment.TickCount64 + 1200;
     }
@@ -259,6 +260,28 @@ internal sealed unsafe partial class PvpFeature
             return true;
         }
         catch (JsonException) { return false; }
+    }
+
+    private bool ApplyIpcPresets(string json, int version)
+    {
+        var framework = Plugin.Framework;
+        if (framework.IsFrameworkUnloading) return false;
+        bool Apply() => !framework.IsFrameworkUnloading && presetApply != null &&
+            Config.Limit.AcceptPresets && ApplyPresets(json, version);
+        try
+        {
+            if (framework.IsInFrameworkUpdateThread) return Apply();
+            using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var token = timeout.Token;
+            return framework.RunOnTick(() => !token.IsCancellationRequested && Apply(), cancellationToken: token)
+                .WaitAsync(token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "Could not apply PvP limit break presets.");
+            return false;
+        }
     }
 
     private void UpdateIpc()
@@ -286,7 +309,7 @@ internal sealed unsafe partial class PvpFeature
             presetVersion = pi.GetIpcProvider<int>(PresetApi + "GetVersion");
             presetVersion.RegisterFunc(() => Config.Limit.PresetVersion);
             presetApply = pi.GetIpcProvider<string, int, bool>(PresetApi + "Apply");
-            presetApply.RegisterFunc(ApplyPresets);
+            presetApply.RegisterFunc(ApplyIpcPresets);
             ipcState = "已接入 PvpAutoLb 预设接口。";
         }
         catch (Exception ex)

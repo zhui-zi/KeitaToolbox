@@ -144,7 +144,9 @@ internal sealed unsafe partial class PvpFeature
             manager->GetActionStatus(ActionType.Action, id, 0xE0000000) == 0;
     }
 
-    private bool CanUse(PvpIntent intent)
+    private bool CanUse(PvpIntent intent) => CanUse(intent, manualAim: false);
+
+    private bool CanUse(PvpIntent intent, bool manualAim)
     {
         var manager = ActionManager.Instance();
         if (!actionable || manager == null || !intent.Target.Available || !IsAllowedAction(intent.Action)) return false;
@@ -164,6 +166,7 @@ internal sealed unsafe partial class PvpFeature
             if (!point.HasValue || !float.IsFinite(point.Value.LengthSquared())) return false;
             var offset = new Vector2(point.Value.X, point.Value.Z) - combat.Self.Xz;
             if (offset.LengthSquared() > (shape.Range + 0.1f) * (shape.Range + 0.1f)) return false;
+            if (intent.Reason == "职业循环" && !Line(combat.Self.Position, point.Value)) return false;
             return manager->GetActionStatus(ActionType.Action, id, 0xE0000000) == 0;
         }
         if (point != null) return false;
@@ -171,8 +174,8 @@ internal sealed unsafe partial class PvpFeature
         if (shape.Hostile && !shape.Friendly && !target.Enemy || !shape.Hostile && target.Enemy) return false;
         var obj = Plugin.ObjectTable.SearchById(target.Id);
         if (obj is not IBattleChara { Address: not 0, IsDead: false, IsTargetable: true } actor ||
-            actor.CurrentHp == 0 || actor.EntityId != target.Id || actor.CurrentHp != target.Hp ||
-            actor.ShieldPercentage != target.Shield) return false;
+            actor.CurrentHp == 0 || actor.EntityId != target.Id ||
+            !manualAim && (actor.CurrentHp != target.Hp || actor.ShieldPercentage != target.Shield)) return false;
         if (target.Id != character)
         {
             var local = Plugin.ObjectTable.LocalPlayer;
@@ -193,7 +196,7 @@ internal sealed unsafe partial class PvpFeature
             lastAction is 29537 or 29515 or 29516 or 29485 or 29497 or 39190 or 29553;
         var cfg = Config;
         var teach = cfg.Rotation.Mode == PvpRunMode.Teach;
-        var request = requests.First(combat.Now, teach ? PvpRunMode.Teach : combat.Mode);
+        requests.First(combat.Now, teach ? PvpRunMode.Teach : combat.Mode);
         if (teach && combat.Mode != PvpRunMode.Teach)
         {
             recommendation = 0;
@@ -202,20 +205,8 @@ internal sealed unsafe partial class PvpFeature
             return;
         }
         combat.Selected = combat.SelectTarget();
-        if (cfg.Targets.Enabled && cfg.Targets.HardTarget && cfg.Rotation.Mode != PvpRunMode.Manual && !teach &&
-            combat.Now >= nextSelect && restoreAt == 0 && !training)
-        {
-            nextSelect = combat.Now + cfg.Targets.Interval;
-            if (combat.Selected != null)
-                Select(combat.Selected);
-            else if (ownedTarget != 0 && combat.Units.TryGetValue(ownedTarget, out var prior) &&
-                cfg.Targets.AvoidChiten && prior.Chiten && Plugin.Targets.Target?.EntityId == ownedTarget)
-            {
-                Plugin.Targets.Target = null;
-                ownedTarget = 0;
-            }
-        }
-
+        var waitForMachinist = MachinistActive && machinist != null && Plugin.Config.MachinistTrigger.AutoTarget;
+        if (!waitForMachinist) UpdateHardTarget(teach);
         if (combat.GuardLocked || combat.Now < guardUntil)
         {
             recommendation = 0;
@@ -224,7 +215,12 @@ internal sealed unsafe partial class PvpFeature
             return;
         }
         if (combat.Now < nextAction || manager->AnimationLock > 0 || combat.Self.Cast != 0 ||
-            manager->ActionQueued || manager->AreaTargetingActionId != 0) return;
+            manager->ActionQueued || manager->AreaTargetingActionId != 0)
+        {
+            if (!teach && MachinistActive) machinist?.Update(observeOnly: true);
+            if (waitForMachinist && !machinist!.OwnsTarget) UpdateHardTarget(teach);
+            return;
+        }
 
         var continued = false;
         PvpIntent? move = !training ? combat.Survive() : null;
@@ -239,12 +235,8 @@ internal sealed unsafe partial class PvpFeature
                 return;
             }
         }
-        var usedNext = false;
-        if (move == null && request is { } queued)
-        {
-            move = combat.Requested(queued);
-            usedNext = queued.NextAction && move != null;
-        }
+        uint? requestId = null;
+        if (move == null && requests.Active) move = requests.Next(combat, out requestId);
         if (!training)
         {
             move ??= PendingMirror() ?? RequestedArea() ?? combat.Finish();
@@ -263,6 +255,8 @@ internal sealed unsafe partial class PvpFeature
             }
         }
         else if (teach) machinist?.Suspend("教学模式");
+        else if (!continued && MachinistActive) machinist?.Update(observeOnly: true);
+        if (waitForMachinist && !machinist!.OwnsTarget) UpdateHardTarget(teach);
         move ??= combat.Rotate() ?? (!training ? combat.Sprint() : null);
         if (move is not { } decision)
         {
@@ -278,7 +272,25 @@ internal sealed unsafe partial class PvpFeature
             if (cfg.Rotation.TeachTarget && decision.Target.Enemy && combat.InCombat) Select(decision.Target);
             return;
         }
-        Submit(decision, usedNext);
+        Submit(decision, requestId);
+    }
+
+    private void UpdateHardTarget(bool teach)
+    {
+        var cfg = Config;
+        if (cfg.Targets.Enabled && cfg.Targets.HardTarget && cfg.Rotation.Mode != PvpRunMode.Manual && !teach &&
+            combat.Now >= nextSelect && restoreAt == 0 && !training)
+        {
+            nextSelect = combat.Now + cfg.Targets.Interval;
+            if (combat.Selected != null)
+                Select(combat.Selected);
+            else if (ownedTarget != 0 && combat.Units.TryGetValue(ownedTarget, out var prior) &&
+                cfg.Targets.AvoidChiten && prior.Chiten && Plugin.Targets.Target?.EntityId == ownedTarget)
+            {
+                Plugin.Targets.Target = null;
+                ownedTarget = 0;
+            }
+        }
     }
 
     private void Select(PvpUnit target)
@@ -296,10 +308,10 @@ internal sealed unsafe partial class PvpFeature
             !combat.Units.TryGetValue(victim, out var target) || !target.Available || !target.Enemy) return false;
         var self = skill == MchSkill.Analysis;
         return Submit(new((uint)skill, self ? combat.Self : target, "机工连招",
-            Limit: skill == MchSkill.Marksman && !training, Hits: self ? 0 : 1), false);
+            Limit: skill == MchSkill.Marksman && !training, Hits: self ? 0 : 1));
     }
 
-    private bool Submit(PvpIntent move, bool usedNext)
+    private bool Submit(PvpIntent move, uint? requestId = null)
     {
         var manager = ActionManager.Instance();
         if (manager == null || !actionable || matchEnded || Config.Rotation.Mode == PvpRunMode.Teach ||
@@ -352,7 +364,7 @@ internal sealed unsafe partial class PvpFeature
             return false;
         }
         if (move.Action == 29054) guardUntil = combat.Now + 1000;
-        if (usedNext) requests.Complete(0);
+        if (requestId.HasValue) requests.Complete(requestId.Value);
         if (requests.Active) requests.Complete(move.Action);
         if (move.Action == pendingArea) pendingArea = 0;
         if (!training && (shape.Limit || move.Limit))

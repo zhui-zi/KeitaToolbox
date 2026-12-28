@@ -8,6 +8,14 @@ Magic Pot automation integrates with DailyRoutines, BOCCHI, AEAssist, vnavmesh, 
 
 Item Collection tracks equipment, weapon stages, materials, unlocks, and logs. It uses local game sheets and bundled ID tables from [OmniToolbox.Common](https://github.com/YouShux/OmniToolbox.Common), [HuijiWiki](https://ff14.huijiwiki.com/), and [FF14 Fish](https://fish.ffmomola.com/).
 
+## PvP
+
+Use `/ktb pvp help` for commands. The PvP panel groups job rotations, target selection, survival actions, finishers, limit breaks, and party coordination. Teaching mode shows recommendations without submitting actions.
+
+The radar supports world, area map, minimap, and Crystalline Conflict overlays. Frontline scores and objective timers depend on visible game data. Machinist plans account for shields, buffs, cooldowns, and estimated impact times. Select a training dummy at the Wolves' Den Pier to practice.
+
+Local PvP backups include Machinist settings, macros, and player lists. Restored profiles stay paused until resumed.
+
 ## Development
 
 Run `pwsh -NoProfile -File .\scripts\verify.ps1` for the Release build, core tests, stats Worker checks, architecture limits, and diff validation. The plugin build requires a local Dalamud CN development runtime.

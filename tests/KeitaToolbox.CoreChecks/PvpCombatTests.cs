@@ -82,9 +82,14 @@ public sealed class PvpCombatTests
         p.Limit.For(22).Source = PvpLbSource.User;
         p.Marks.Dancer.Text = "近处{count}人";
         p.Marks.Incoming = true;
-        var json = Newtonsoft.Json.JsonConvert.SerializeObject(p);
-        var read = Newtonsoft.Json.JsonConvert.DeserializeObject<PvpSettings>(json)!;
-        read.Normalize();
+        p.Targets.Index = 40;
+        var settings = new Newtonsoft.Json.JsonSerializerSettings
+        {
+            TypeNameHandling = Newtonsoft.Json.TypeNameHandling.Objects,
+        };
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(p, settings);
+        var read = Newtonsoft.Json.JsonConvert.DeserializeObject<PvpSettings>(json, settings)!;
+        Assert.AreEqual(1, read.Targets.Index);
         Assert.IsEmpty(read.Survival.GuardActions);
         Assert.IsEmpty(read.Display.Cooldowns);
         CollectionAssert.AreEqual(p.Targets.Orders, read.Targets.Orders);

@@ -254,23 +254,16 @@ internal sealed unsafe partial class PvpFeature
             foreach (var row in PvpDefense.All.Where(r => r.Applies(defenseJob)))
             {
                 ImGui.PushID((int)row.Action);
-                var localValue = options?.Defensives.GetValueOrDefault(row.Action, -1) ?? -1;
-                var on = localValue >= 0 ? localValue != 0 : row.Enabled(s);
-                var percent = localValue > 0 ? localValue : row.Percent(s, options);
+                var (on, percent) = row.Resolve(s, options);
                 var changed = ImGui.Checkbox(Name(row.Action), ref on);
                 ImGui.SameLine(190 * scale);
                 ImGui.SetNextItemWidth(MathF.Max(100, ImGui.GetContentRegionAvail().X - 70 * scale));
                 changed |= ImGui.SliderInt("##threshold", ref percent, row.Action == 29711 ? 50 : 0, 100, "%d%%");
                 ImGui.SameLine();
-                if (ImGui.SmallButton("重置"))
-                {
-                    if (options != null) edited |= options.Defensives.Remove(row.Action);
-                    if (row.Action == 29711) edited |= s.Overrides.Remove(row.Action);
-                }
+                if (ImGui.SmallButton("重置")) edited |= row.Reset(Config, defenseJob);
                 else if (changed)
                 {
-                    if (row.Action == 29711) s.Overrides[row.Action] = new() { Enabled = on, Percent = percent };
-                    else Config.Rotation.For(defenseJob).Defensives[row.Action] = on ? Math.Max(1, percent) : 0;
+                    row.Set(Config, defenseJob, on, percent);
                     edited = true;
                 }
                 ImGui.PopID();

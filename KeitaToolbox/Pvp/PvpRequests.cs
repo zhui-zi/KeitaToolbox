@@ -52,6 +52,18 @@ internal sealed class PvpRequests
         return Active ? pending[0] : null;
     }
 
+    internal PvpIntent? Next(PvpCombat combat, out uint? requestId)
+    {
+        requestId = null;
+        foreach (var item in pending)
+        {
+            if (combat.Requested(item) is not { } move) continue;
+            requestId = item.Id;
+            return move;
+        }
+        return null;
+    }
+
     internal void Complete(uint id) => pending.RemoveAll(x => x.Id == id);
     internal void Clear() => pending.Clear();
 }
@@ -60,9 +72,10 @@ internal sealed partial class PvpCombat
 {
     internal PvpIntent? Requested(PvpRequest request)
     {
-        if (Now >= request.Until || GuardLocked || Mode == PvpRunMode.Teach) return null;
+        if (Now >= request.Until || ActionLocked || Mode == PvpRunMode.Teach) return null;
         if (request.NextAction) return Rotate();
-        var id = request.Id;
+        var id = request.Optimize ? request.Id : Adjust(request.Id);
+        if (id == 0) return null;
         var shape = Describe(id);
         if (shape.Id == 0) return null;
         if (request.Optimize)
@@ -77,11 +90,19 @@ internal sealed partial class PvpCombat
             }
             return null;
         }
-        if (Mode == PvpRunMode.Off || shape.Gcd && HoldGcd || Settings.Rotation.Disabled.Contains(id) ||
-            Settings.Rotation.For(Self.Job).DisabledSkills.Contains(id) || shape.RequiresStillness && Moving ||
-            Adjust(id) != id || PvpRotation.RequiresSwap(id) && Adjust(PvpRotation.Button(id)) != id)
+        var rotation = Settings.Rotation;
+        var job = rotation.Jobs.GetValueOrDefault(Self.Job);
+        if (Mode == PvpRunMode.Off || shape.Gcd && HoldGcd || shape.RequiresStillness && Moving ||
+            rotation.Disabled.Contains(request.Id) || rotation.Disabled.Contains(id) ||
+            job?.DisabledSkills.Contains(request.Id) == true || job?.DisabledSkills.Contains(id) == true ||
+            PvpRotation.RequiresSwap(id) && Adjust(PvpRotation.Button(id)) != id)
             return null;
         var target = request.Target == 0 ? Selected : Units.GetValueOrDefault(request.Target);
+        if (id == 29513 && shape.Ground)
+        {
+            if (target is not { Available: true } || !Visible(target)) return null;
+            return Check(new(id, target, "指令插入", target.Position));
+        }
         if (shape.Hostile || shape.Ground && shape.Range > 0 && shape.EnemyArea)
         {
             if (target is not { Available: true, Enemy: true } ||

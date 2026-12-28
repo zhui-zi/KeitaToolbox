@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace KeitaToolbox;
@@ -49,11 +50,19 @@ internal sealed partial class MachinistTriggerFeature
         }
     }
 
+    private static readonly SemaphoreSlim LogGate = new(1, 1);
+
     private static async Task AppendLog(string path, string line)
     {
         try
         {
-            await File.AppendAllTextAsync(path, line + Environment.NewLine).ConfigureAwait(false);
+            await LogGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                await File.AppendAllTextAsync(path, line + Environment.NewLine).ConfigureAwait(false);
+            }
+            finally { LogGate.Release(); }
         }
         catch (Exception ex)
         {

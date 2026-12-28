@@ -18,9 +18,14 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
     {
         if (reader.TokenType == JsonToken.Null) return new();
         var root = JObject.Load(reader);
-        foreach (var type in root.Descendants().OfType<JProperty>().Where(p => p.Name == "$type").ToArray())
-            type.Remove();
-        if (root["Schema"] == null && (root["Radar"] != null || root["Finish"]?["SmitePercent"]?.Type == JTokenType.Boolean))
+        foreach (var property in root.Descendants().OfType<JProperty>()
+            .Where(p => p.Name == "$type" || p.Value.Type == JTokenType.Null).ToArray())
+            property.Remove();
+        var finish = root["Finish"] as JObject;
+        if (root["Schema"] == null && (root["Radar"] is JObject || root["Enabled"]?.Type == JTokenType.Boolean ||
+            root["Sync"] is JObject || (root["Limit"] as JObject)?["Jobs"] is JObject ||
+            (root["Rotation"] as JObject)?["Aoe"]?.Type == JTokenType.Boolean ||
+            finish?["SmitePercent"]?.Type == JTokenType.Boolean || finish?["SmiteAbsolute"] != null))
             Upgrade(root);
         var result = new PvpSettings();
         using var data = root.CreateReader();
@@ -62,7 +67,8 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
             ("UseAbilities", "Abilities"), ("UseRoleAction", "RoleActions"), ("UseMovement", "Movement"),
             ("AutoHeal", "HealAllies"), ("MatchDuties", "Duties"));
         if (!rotate) r["Mode"] = 0;
-        r["Aoe"] = !r.Value<bool>("Aoe") ? 0 : r.Value<bool>("CleaveOnly") ? 1 : 2;
+        if (r["Aoe"]?.Type == JTokenType.Boolean)
+            r["Aoe"] = !r.Value<bool>("Aoe") ? 0 : r.Value<bool>("CleaveOnly") ? 1 : 2;
         var immunity = new JArray();
         if (r["Jobs"] is JObject jobs)
             foreach (var p in jobs.Properties())
@@ -98,8 +104,15 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
             ("NinjaDelay", "Delay"), ("AllowMain", "UnmarkedCenter"), ("MultiRadius", "Radius"), ("MultiMinimum", "Minimum"),
             ("FollowSmite", "ChainSmite"), ("SetTarget", "SelectSamurai"), ("SetTarget", "SelectNinja"),
             ("PredictAllies", "Allied"), ("CreditMs", "AlliedMs"), ("CreditPercent", "AlliedPercent"),
-            ("SmitePercent", "SmitePercentage"), ("SmiteHp", "SmitePercent"), ("SmiteAbsolute", "SmiteHp"),
             ("ShowSmite", "DrawSmite"), ("HoldSmite", "PauseDuringLb"));
+        // The old threshold names overlap the new mode and percentage keys.
+        var smiteMode = f["SmitePercent"];
+        var smitePercent = f["SmiteHp"];
+        f.Remove("SmitePercent");
+        f.Remove("SmiteHp");
+        if (smiteMode?.Type == JTokenType.Boolean) f["SmitePercentage"] = smiteMode;
+        if (smitePercent != null) f["SmitePercent"] = smitePercent;
+        Copy(f, f, ("SmiteAbsolute", "SmiteHp"));
         f["Samurai"] = f.Value<bool>("Multi") ? 2 : f.Value<bool>("Samurai") ? 1 : 0;
         Copy(l, l, ("PresetIpc", "AcceptPresets"), ("OptimizeWar", "OptimizeWarrior"), ("OptimizeDrk", "OptimizeKnight"),
             ("Log", "Chat"), ("Fires", "Uses"), ("Hits", "Affected"), ("Kills", "Defeated"));
@@ -107,17 +120,20 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
         l["Global"] = LegacyRule(l, false);
         if (l["Jobs"] is JObject rules && rules.HasValues)
         {
-            var mapped = new JObject();
+            var mapped = JObject.FromObject(PvpLbSettings.Presets(), new JsonSerializer());
             var edited = l["Edited"]?.Values<uint>().ToHashSet() ?? [];
             foreach (var p in rules.Properties())
-                if (uint.TryParse(p.Name, out var id) && p.Value is JObject rule && !rule.Value<bool>("UseGlobal"))
-                    mapped[p.Name] = LegacyRule(rule, edited.Contains(id));
+            {
+                if (!uint.TryParse(p.Name, out var id) || p.Value is not JObject rule) continue;
+                if (rule.Value<bool>("UseGlobal")) mapped.Remove(p.Name);
+                else mapped[p.Name] = LegacyRule(rule, edited.Contains(id));
+            }
             l["Rules"] = mapped;
         }
         Copy(m, m, ("Samurai", "Chiten"), ("Approach", "Incoming"), ("Low", "Wounded"), ("FastSpeed", "RearSpeed"),
             ("ClusterHeight", "MaxHeight"), ("ClusterMinimum", "Minimum"), ("ClusterSelect", "SelectCluster"),
             ("ClusterSign", "ClusterSlot"), ("DarkKnight", "Knight"));
-        m["LocalOnly"] = enabled && !m.Value<bool>("Share");
+        m["LocalOnly"] = !m.Value<bool>("Share");
         foreach (var key in new[] { "Dancer", "Knight", "Rear" })
             if (m[key] is JObject alert)
             {
@@ -171,7 +187,7 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
                 foreach (var key in new[] { "Enabled", "Guard", "Purify", "Recuperate", "Elixir", "Sprint", "Shields",
                     "Guardian", "Counter", "Defensives", "Smite", "ChainSmite", "DrawSmite", "Ninja", "Eagle", "Marksman", "Reaper", "Chiten",
                     "Incoming", "Wounded", "Radar", "Watch", "Custom", "Focus", "Dragoon", "DancerWarning", "Timer",
-                    "Score", "Monitor", "MapIcons", "Sync", "AcceptPresets", "Hud", "ManualOptimization" })
+                    "Score", "Monitor", "MapIcons", "Cluster", "Aoe", "Sync", "AcceptPresets", "Hud", "ManualOptimization" })
                     if (part[key]?.Type == JTokenType.Boolean) part[key] = false;
             d["Dancer"] = false;
             f["Samurai"] = 0;
@@ -184,7 +200,7 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
         root["Marks"] = m;
         root["Display"] = d;
         root["Assist"] = a;
-        root["Schema"] = 2;
+        root["Schema"] = PvpSettings.CurrentSchema;
     }
 
     private static JObject LegacyRule(JObject from, bool edited)
@@ -193,7 +209,7 @@ internal sealed class PvpSettingsConverter : JsonConverter<PvpSettings>
         {
             ["Mode"] = Math.Clamp(from.Value<int>("Style") - 1, 0, 2),
             ["Source"] = edited ? 1 : 0,
-            ["EnemyHpMode"] = from.Value<bool>("Percent") ? 0 : 1,
+            ["EnemyHpMode"] = from.Value<bool?>("Percent") == false ? 1 : 0,
         };
         Copy(from, rule, ("Hp", "EnemyHpPercent"), ("Absolute", "EnemyHpAbsolute"), ("Minimum", "MinEnemiesInAoe"),
             ("AllyHp", "AllyHpPercent"), ("Allies", "AllyCountNear"), ("AllyRadius", "AllyRadiusYalms"),

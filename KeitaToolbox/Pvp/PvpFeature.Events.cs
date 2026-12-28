@@ -24,7 +24,7 @@ internal sealed unsafe partial class PvpFeature
     private void OnEffect(uint casterEntityId, Character* casterPtr, Vector3* targetPos, ActionEffectHandler.Header* header,
         ActionEffectHandler.TargetEffects* effects, GameObjectId* targetIds)
     {
-        var original = events!.Original;
+        var original = events!.OriginalDisposeSafe;
         try
         {
             if (header != null && header->ActionType == 1 && header->NumTargets <= 32 &&
@@ -61,12 +61,12 @@ internal sealed unsafe partial class PvpFeature
 
     private void EnableEvents()
     {
-        if (events != null || combat.Now < retryHookAt) return;
+        if (events is { IsEnabled: true } || combat.Now < retryHookAt) return;
         try
         {
             var address = (nint)ActionEffectHandler.MemberFunctionPointers.Receive;
             if (address == 0) throw new InvalidOperationException("Action effects unavailable.");
-            events = Plugin.Interop.HookFromAddress<ActionEffectHandler.Delegates.Receive>(address, OnEffect);
+            events ??= Plugin.Interop.HookFromAddress<ActionEffectHandler.Delegates.Receive>(address, OnEffect);
             events.Enable();
             eventError = false;
         }
@@ -82,8 +82,7 @@ internal sealed unsafe partial class PvpFeature
 
     private void DisableEvents()
     {
-        events?.Dispose();
-        events = null;
+        if (events is { IsEnabled: true }) events.Disable();
         incoming.Clear();
     }
 
@@ -108,7 +107,7 @@ internal sealed unsafe partial class PvpFeature
             cfg.Display.Monitor || cfg.Display.Dancer || cfg.Limit.Enabled || cfg.Finish.Active || sync.Aoe ||
             combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline))
         {
-            if (events != null || castSeen.Count != 0 || mirrors.Count != 0) ResetEvents();
+            if (events is { IsEnabled: true } || !incoming.IsEmpty || castSeen.Count != 0 || mirrors.Count != 0) ResetEvents();
             return;
         }
 
@@ -217,8 +216,7 @@ internal sealed unsafe partial class PvpFeature
         Vector3? point = null;
         if (shape.Ground)
         {
-            var basis = shape.Range <= 0 ? combat.Self.Position : entry.Point;
-            if (basis == null && opt.Fallback) basis = target?.Position;
+            var basis = opt.MirrorPoint(shape, Shape(entry.Action), combat.Self.Position, entry.Point, target);
             if (basis != null)
                 point = opt.Placement(combat.Self.Position, source.Position, basis.Value, id, shape.Range, Floor);
             if (point == null) { MirrorResult(false); return null; }

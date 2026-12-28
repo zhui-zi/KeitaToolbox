@@ -158,7 +158,7 @@ internal static class MachinistTriggerPolicy
             return null;
 
         var analysisReady = -1;
-        if (!settings.DisabledSkills.Contains(MchSkill.Analysis) && target.AnalysisMs == 0)
+        if (!settings.DisabledSkills.Contains(MchSkill.Analysis) && target.AnalysisMs <= 0)
             foreach (var skill in skills)
                 if (skill.Skill == MchSkill.Analysis)
                     analysisReady = skill.ReadyMs;
@@ -192,7 +192,7 @@ internal static class MachinistTriggerPolicy
             for (var variant = 0; variant <= (canPrepare ? 1 : 0); variant++)
             {
                 var prepare = variant == 1;
-                var prepStart = Math.Max(prefix.HitMs, analysisReady);
+                var prepStart = Math.Max(Math.Max(prefix.HitMs, analysisReady), start - AnalysisDelayMs);
                 var fire = prepare ? Math.Max(start, prepStart + AnalysisDelayMs) : start;
                 var hit = fire + (action.Impact > 0 ? action.Impact : ImpactMs(skill));
                 var prep = preparationMs + Math.Min(AnalysisDelayMs, fire - start);
@@ -206,7 +206,7 @@ internal static class MachinistTriggerPolicy
                 var damage = prefix.Damage + (int)(potency * multiplier * target.Bonuses.At(hit));
                 var regen = training ? 0 : Regen(target.BattleHigh, hit);
                 var hp = target.Hp + target.Shield;
-                var risk = 0;
+                long risk = 0;
                 if (!training && (settings.PredictAllies || lb))
                 {
                     var window = Math.Min(hit, (int)(settings.AlliedHorizonSeconds * 1000));
@@ -214,11 +214,11 @@ internal static class MachinistTriggerPolicy
                         if (cast.ImpactMs <= window)
                             risk += cast.Damage;
                     // Recent losses and ongoing casts can describe the same attackers.
-                    risk = Math.Max(risk, (int)((long)target.LossPerSecond * window / 1000));
+                    risk = Math.Max(risk, (long)target.LossPerSecond * window / 1000);
                     if (risk >= hp - prefix.Damage)
                         continue;
                 }
-                var credit = lb ? 0 : risk * settings.CreditPercent / 100;
+                var credit = lb ? 0 : (int)(risk * settings.CreditPercent / 100);
                 var required = hp + regen + settings.Margin - credit + (lb ? target.RecentHeal : 0);
                 var plan = new MchPlan(
                     prefix.Count == 0 ? skill : prefix.First,

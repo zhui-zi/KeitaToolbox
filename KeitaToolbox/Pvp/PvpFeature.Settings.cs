@@ -314,7 +314,7 @@ internal sealed unsafe partial class PvpFeature
         try
         {
             if (IdInput(label, out var id, status) && !ids.Contains(id)) { ids.Add(id); edited = true; }
-            uint remove = 0, move = 0;
+            uint? remove = null, move = null;
             foreach (var row in ids)
             {
                 ImGui.PushID((int)row);
@@ -328,10 +328,10 @@ internal sealed unsafe partial class PvpFeature
                 ImGui.TextUnformatted($"{(status ? StatusName(row) : Name(row))}   ·   {row}");
                 ImGui.PopID();
             }
-            if (remove != 0) edited |= ids.Remove(remove);
-            else if (move != 0 && ids is List<uint> ordered)
+            if (remove.HasValue) edited |= ids.Remove(remove.Value);
+            else if (move.HasValue && ids is List<uint> ordered)
             {
-                var i = ordered.IndexOf(move);
+                var i = ordered.IndexOf(move.Value);
                 (ordered[i], ordered[i - 1]) = (ordered[i - 1], ordered[i]);
                 edited = true;
             }
@@ -357,9 +357,12 @@ internal sealed unsafe partial class PvpFeature
         return true;
     }
 
-    private void People(string key, List<string> names)
+    private void People(string key, List<string> names, int limit = int.MaxValue)
     {
         ImGui.PushID(key);
+        var full = names.Count >= limit;
+        if (full) Hint($"名单最多可添加 {limit} 人，请先移除已有成员。");
+        ImGui.BeginDisabled(full);
         var name = inputs.GetValueOrDefault(key, "");
         if (ImGui.InputText("角色名", ref name, 96)) inputs[key] = name;
         ImGui.SameLine();
@@ -369,8 +372,9 @@ internal sealed unsafe partial class PvpFeature
             name = current.Name.TextValue;
             add = true;
         }
+        ImGui.EndDisabled();
         name = name.Trim();
-        if (add && name.Length > 0 && !names.Contains(name, StringComparer.OrdinalIgnoreCase))
+        if (!full && add && name.Length > 0 && !names.Contains(name, StringComparer.OrdinalIgnoreCase))
         { names.Add(name); inputs[key] = ""; edited = true; }
         for (var i = names.Count - 1; i >= 0; i--)
         {

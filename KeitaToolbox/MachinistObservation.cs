@@ -36,11 +36,10 @@ internal struct MchEffects()
     internal MchSkill Tool;
     internal int AnalysisMs;
     internal int OverheatMs;
-    private uint roarSource;
-    private uint duelSource;
+    private HashSet<uint>? roarSources, duelSources;
 
     internal readonly decimal Against(uint id) =>
-        Dealt * (id != 0 && id == roarSource ? 0.5m : 1m) * (id != 0 && id == duelSource ? 0.85m : 1m);
+        Dealt * (roarSources?.Contains(id) == true ? 0.5m : 1m) * (duelSources?.Contains(id) == true ? 0.85m : 1m);
 
     internal readonly MchBonuses WithTarget(in MchEffects target) => Bonuses with
     {
@@ -50,6 +49,8 @@ internal struct MchEffects()
 
     internal void Add(uint id, int remainingMs, int stacks, uint source, MchArena arena)
     {
+        remainingMs = Math.Max(0, remainingMs);
+        if (id is 3139 or 3145 && remainingMs == 0) remainingMs = int.MaxValue;
         switch (id)
         {
             case 394 or 895 or 1301 or 1302 or 2413 or 3039 or 3180 or 4352: Invulnerable = true; break;
@@ -58,18 +59,18 @@ internal struct MchEffects()
             case 3054 or 3673: Guarded = true; break;
             case 1240: Chiten = true; break;
             case 4491: EagleEye = true; break;
-            case 3149: OverheatMs = remainingMs; break;
+            case 3149: OverheatMs = Math.Max(OverheatMs, remainingMs); break;
             case >= 3150 and <= 3153: Tool = (MchSkill)((uint)MchSkill.Drill + id - 3150); break;
-            case 3158: AnalysisMs = remainingMs; break;
-            case 3179: roarSource = source; break;
-            case 3242: duelSource = source; break;
-            case 4479: Bonuses.Bravery = remainingMs; break;
-            case 2282: Bonuses.Embolden = remainingMs; break;
-            case 3139: Bonuses.March = remainingMs; break;
-            case 3145: Bonuses.Fantasia = remainingMs; break;
-            case 3093: Bonuses.Expedience = remainingMs; break;
-            case 3154: Bonuses.ChainSaw = remainingMs; break;
-            case 4476: Bonuses.Rampage = remainingMs; break;
+            case 3158: AnalysisMs = Math.Max(AnalysisMs, remainingMs); break;
+            case 3179 when source != 0: (roarSources ??= []).Add(source); break;
+            case 3242 when source != 0: (duelSources ??= []).Add(source); break;
+            case 4479: Bonuses.Bravery = Math.Max(Bonuses.Bravery, remainingMs); break;
+            case 2282: Bonuses.Embolden = Math.Max(Bonuses.Embolden, remainingMs); break;
+            case 3139: Bonuses.March = Math.Max(Bonuses.March, remainingMs); break;
+            case 3145: Bonuses.Fantasia = Math.Max(Bonuses.Fantasia, remainingMs); break;
+            case 3093: Bonuses.Expedience = Math.Max(Bonuses.Expedience, remainingMs); break;
+            case 3154: Bonuses.ChainSaw = Math.Max(Bonuses.ChainSaw, remainingMs); break;
+            case 4476: Bonuses.Rampage = Math.Max(Bonuses.Rampage, remainingMs); break;
             case >= 2131 and <= 2135 when arena == MchArena.Frontline:
                 BattleHigh = (int)id - 2130;
                 Dealt *= 1 + BattleHigh / 10m;
@@ -105,8 +106,7 @@ internal sealed class MchObservation
     private MchTarget previous;
     private long stableSince;
     private long lastLoss;
-    private long healUntil;
-    private int recentHeal;
+    private readonly Queue<(long Until, int Amount)> heals = new();
 
     internal long LastSeen { get; private set; }
 
@@ -121,13 +121,8 @@ internal sealed class MchObservation
         {
             losses.Clear();
             stableSince = now;
-            if (fresh)
-                recentHeal = 0;
-            else if (drop < 0)
-            {
-                recentHeal = -drop;
-                healUntil = now + 1500;
-            }
+            if (fresh) heals.Clear();
+            else if (drop < 0) heals.Enqueue((now + 1500, -drop));
         }
         else if (drop > 0)
         {
@@ -151,13 +146,16 @@ internal sealed class MchObservation
                 total += loss.Loss;
             rate = (int)(total * 1000L / Math.Max(800, now - losses.Peek().Time));
         }
+        while (heals.TryPeek(out var heal) && now >= heal.Until) heals.Dequeue();
+        var recentHeal = 0;
+        foreach (var item in heals) recentHeal = Math.Max(recentHeal, item.Amount);
         previous = target;
         LastSeen = now;
         return target with
         {
             LossPerSecond = rate,
             LbStable = now - stableSince >= 400,
-            RecentHeal = now < healUntil ? recentHeal : 0,
+            RecentHeal = recentHeal,
         };
     }
 }
@@ -172,7 +170,7 @@ internal readonly record struct MchRequest(uint Target, MchSkill Skill, long Sen
     internal bool Waiting(in MchTarget current, long now)
     {
         var elapsed = now - Sent;
-        if (Skill == MchSkill.Analysis) return current.AnalysisMs == 0 && elapsed < 1600;
+        if (Skill == MchSkill.Analysis) return current.AnalysisMs <= 0 && elapsed < 1600;
         var changed = current.Hp < Hp || current.ShieldPercent < Shield;
         var deadline = Math.Max(Impact + 450, Math.Min(Impact + 900, Confirmed - Sent + 450));
         return elapsed < Impact - 180 || !changed && elapsed < deadline;

@@ -17,13 +17,50 @@ internal readonly record struct PvpDefense(uint Action, uint Job, int DefaultHp,
 
     internal bool Enabled(PvpSurvival settings) => settings.Overrides.GetValueOrDefault(Action)?.Enabled ?? DefaultOn;
     internal int Percent(PvpSurvival settings, PvpJobOptions? options = null) =>
-        settings.Overrides.GetValueOrDefault(Action)?.Percent ?? (Action == 39211 ? options?.Tempera ?? 80 : DefaultHp);
+        settings.Overrides.GetValueOrDefault(Action)?.Percent ?? (Action == 39211 ? options?.Tempera ?? DefaultHp : DefaultHp);
+
+    internal (bool Enabled, int Percent) Resolve(PvpSurvival settings, PvpJobOptions? options)
+    {
+        if (Action != 29711 && options != null && options.Defensives.TryGetValue(Action, out var hp))
+        {
+            if (options.DefenseEnabled.TryGetValue(Action, out var on)) return (on, hp);
+            // Legacy per-job settings encoded disabled as a zero threshold.
+            return (hp > 0, hp > 0 ? hp : Percent(settings, options));
+        }
+        return (Enabled(settings), Percent(settings, options));
+    }
+
+    internal void Set(PvpSettings settings, uint job, bool enabled, int percent)
+    {
+        if (Action == 29711)
+        {
+            settings.Survival.Overrides[Action] = new() { Enabled = enabled, Percent = Math.Clamp(percent, 50, 100) };
+            return;
+        }
+        var options = settings.Rotation.For(job);
+        options.Defensives[Action] = Math.Clamp(percent, 0, 100);
+        options.DefenseEnabled[Action] = enabled;
+    }
+
+    internal bool Reset(PvpSettings settings, uint job)
+    {
+        var changed = settings.Survival.Overrides.Remove(Action);
+        if (!settings.Rotation.Jobs.TryGetValue(job, out var options)) return changed;
+        changed |= options.Defensives.Remove(Action);
+        changed |= options.DefenseEnabled.Remove(Action);
+        if (Action == 39211 && options.Tempera != DefaultHp)
+        {
+            options.Tempera = DefaultHp;
+            changed = true;
+        }
+        return changed;
+    }
 
     internal static readonly PvpDefense[] All =
     [
         new(29227, 24, 70, 3086, PvpDefenseKind.Shield),
         new(41478, 25, 70, 4316, PvpDefenseKind.Mitigation),
-        new(39211, 42, 70, 4114, PvpDefenseKind.Shield),
+        new(39211, 42, 80, 4114, PvpDefenseKind.Shield),
         new(41496, 35, 60, 4320, PvpDefenseKind.Mitigation),
         new(29670, 27, 70, 3224, PvpDefenseKind.Shield),
         new(29552, 39, 70, 2861, PvpDefenseKind.Shield),
@@ -32,7 +69,7 @@ internal readonly record struct PvpDefense(uint Action, uint Job, int DefaultHp,
         new(29067, 19, 70, 3026, PvpDefenseKind.Shield),
         new(29082, 21, 65, 3031, PvpDefenseKind.Shield),
         new(29429, 38, 50, 0, PvpDefenseKind.Heal),
-        new(43244, 1, 60, 4168, PvpDefenseKind.Mitigation),
+        new(43244, 1, 60, 1978, PvpDefenseKind.Mitigation),
         new(43256, 2, 70, 4481, PvpDefenseKind.Shield),
         new(29711, 0, 60, 0, PvpDefenseKind.Heal),
         new(41443, 37, 30, 4295, PvpDefenseKind.Mitigation, true),
@@ -45,7 +82,7 @@ internal readonly record struct PvpDefense(uint Action, uint Job, int DefaultHp,
 
     internal static ReadOnlySpan<uint> Shields(uint job) => job switch
     {
-        19 => [29067], 21 => [29082], 32 => [29093], 37 => [41443], 24 => [29227, 43256],
+        19 => [29067], 21 => [29082], 32 => [29093], 24 => [29227, 43256],
         28 => [29232, 43256], 33 or 40 => [43256], 39 => [29552], 41 => [39185], 27 => [29670],
         35 => [41496], 42 => [39211], 25 => [29657], _ => [],
     };
@@ -138,7 +175,8 @@ internal sealed partial class PvpCombat
     internal void Committed(PvpIntent move)
     {
         PreviousAction = move.Action;
-        Threats.Confirm(move.Action);
+        if (move.Action is not (29400 or 29227) || move.Target.Id == Self.Id)
+            Threats.Confirm(move.Action);
         if (move.Action == 29537 && Settings.Finish.ChainSmite)
         {
             chainRequestAt = Now;
@@ -167,6 +205,7 @@ internal sealed partial class PvpCombat
     }
 
     internal bool GuardLocked => Settings.Survival.LockGuard && Self.Guard;
+    internal bool ActionLocked => GuardLocked || Self.Has(4096) || Self.Has(3162);
     internal bool HoldGcd => Settings.Survival.HoldGcd && Self.Mp >= 2000 && Self.EffectivePercent < 50;
 
     private PvpIntent? Check(PvpIntent move) => Ready(move) ? move : null;
@@ -177,9 +216,16 @@ internal sealed partial class PvpCombat
         if (GuardLocked) return null;
         if (s.Purify && Threats.NeedPurify(Self, s, Now))
         {
-            if (Mode != PvpRunMode.Off && Self.Job is 23 or 24 or 34 && Self.HasAny(s.PurifyStatuses))
+            var controlled = Self.HasAny(s.PurifyStatuses);
+            var cleanse = Self.Job switch
             {
-                var cleanse = Self.Job switch { 23 => 29400u, 24 => 29227u, _ => 29536u };
+                23 when controlled => 29400u,
+                24 when controlled => 29227u,
+                34 when !controlled && Threats.CanPrevent(Now) => 29536u,
+                _ => 0u,
+            };
+            if (Mode != PvpRunMode.Off && cleanse != 0)
+            {
                 if (!Settings.Rotation.Disabled.Contains(cleanse) &&
                     Settings.Rotation.Jobs.GetValueOrDefault(Self.Job)?.DisabledSkills.Contains(cleanse) != true &&
                     Check(new(cleanse, Self, "职业净化")) is { } clear)
@@ -247,21 +293,19 @@ internal sealed partial class PvpCombat
 
     private PvpIntent? Defense(PvpSurvival s, bool heart)
     {
-        if (Now < defensiveAt || Self.Has(3039) || Self.Has(1316)) return null;
+        if (Now < defensiveAt || Self.Has(1302) || Self.Has(3039) || Self.Has(1316)) return null;
         var options = Settings.Rotation.Jobs.GetValueOrDefault(Self.Job);
-        bool Enabled(PvpDefense a) => options?.Defensives.TryGetValue(a.Action, out var hp) == true ? hp > 0 : a.Enabled(s);
         foreach (var row in PvpDefense.All)
         {
-            var percent = options?.Defensives.GetValueOrDefault(row.Action, -1) ?? -1;
-            var enabled = Enabled(row);
-            if (percent < 0) percent = row.Percent(s, options);
+            var (enabled, percent) = row.Resolve(s, options);
             if (heart != (row.Action == 41443) || row.Action == 29711 || !row.Applies(Self.Job) ||
                 !enabled || (heart || row.Action == 39211 ? Self.Percent > percent : Self.Percent >= percent) ||
                 row.Action == 29429 && Self.Has(3162) || row.Action == 29482 && !InCombat ||
                 row.Action == 41438 && !Enemies.Exists(e => e.Available && e.Distance <= 6)) continue;
             var active = false;
             foreach (var other in PvpDefense.All)
-                if (other.Kind == row.Kind && other.Buff != 0 && Enabled(other) && Self.Has(other.Buff))
+                if (other.Applies(Self.Job) && other.Kind == row.Kind && other.Buff != 0 && other.Resolve(s, options).Enabled &&
+                    Self.Has(other.Buff, other.Action is 41443 or 29093 or 29227 ? Self.Id : 0))
                 {
                     active = true;
                     break;
@@ -273,14 +317,14 @@ internal sealed partial class PvpCombat
     }
 
     internal PvpIntent? Sprint() => Settings.Survival.Sprint && !Self.Has(1342) &&
-        (!InCombat || Settings.Survival.SprintWithoutTarget && Current == 0) && !GuardLocked
+        (!InCombat || Settings.Survival.SprintWithoutTarget && Current == 0) && !ActionLocked
             ? Check(new(29057, Self, "冲刺")) : null;
 
     internal PvpIntent? Finish()
     {
         WaitingForNinja = false;
         var f = Settings.Finish;
-        if (GuardLocked) return null;
+        if (ActionLocked) return null;
         if (Self.Job == 34 && f.ChainSmite && Now < smiteUntil &&
             Units.TryGetValue(chainTarget, out var chained) && chained.Available &&
             chained.Enemy && !chained.Immune && chained.Distance <= 10 &&
@@ -291,7 +335,7 @@ internal sealed partial class PvpCombat
             if (enemy != null)
             {
                 var hits = Enemies.Count(e => PvpSelection.ZantetsukenKills(e, Self.Id) &&
-                    Vector2.Distance(e.Xz, enemy.Xz) <= f.Radius);
+                    !e.Immune && MathF.Abs(e.Height - enemy.Height) <= 5 && Vector2.Distance(e.Xz, enemy.Xz) <= f.Radius);
                 return new(29537, enemy, "斩铁剑", Select: f.SelectSamurai, Limit: true, Hits: hits);
             }
         }
@@ -336,7 +380,7 @@ internal sealed partial class PvpCombat
     {
         var cfg = Settings.Limit;
         var f = Settings.Finish;
-        if (GuardLocked || !cfg.Allowed(Duty, Self.Job) || Self.Job == 30 && f.Ninja ||
+        if (ActionLocked || !cfg.Allowed(Duty, Self.Job) || Self.Job == 30 && f.Ninja ||
             Self.Job == 34 && f.Samurai != PvpSamurai.Off || Self.Job == 31 && (f.Marksman || MchOwnsLb)) return null;
         foreach (var id in actions)
         {

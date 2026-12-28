@@ -26,7 +26,8 @@ internal sealed record PvpRotation(uint[] Emergency, uint[] Abilities, uint[] We
     }
 
     internal static bool Role(uint id) => id is >= 43243 and <= 43257 or 43291;
-    internal static bool Moves(uint id) => id is 29079 or 29092 or 29123 or 29399 or 29493 or 29494 or 29532 or 29667 or 39184;
+    internal static bool Moves(uint id) => id is 29079 or 29084 or 29092 or 29123 or 29229 or 29399
+        or 29493 or 29494 or 29510 or 29532 or 29667 or 29707 or 39184;
 
     internal static bool RequiresSwap(uint id) => id is 29246 or 29247 or 29248 or 29254 or 41504 or 41505 or
         29489 or 29492 or 29495 or 41450 or 29503 or 29504 or 29506 or 29508 or 29510 or 29512 or 29514 or
@@ -46,7 +47,7 @@ internal sealed record PvpRotation(uint[] Emergency, uint[] Abilities, uint[] We
             [41437, 41436, 41435, 41434, 29087, 29086, 29085], []),
         [37] = new([], [29123, 29128, 43243, 43245, 29110, 29109, 29108, 29107, 41442],
             [29103, 29104, 29102, 41511, 29101, 29100, 29099, 29098], []),
-        [24] = new([29227], [43257], [29226, 29229, 29228, 41499, 29223], [43255, 29225, 29224]),
+        [24] = new([29227], [43257, 29228, 29229], [29226, 41499, 29223], [43255, 29225, 29224]),
         [28] = new([29716], [43257, 29234, 29236], [29233, 41501, 41500, 29231], [29237, 43255, 29232]),
         [33] = new([29254, 41504, 29247, 41508], [43257, 41503, 41505, 29248, 29246],
             [29253, 29244, 29242], [41504, 29254, 43255, 29243]),
@@ -57,7 +58,7 @@ internal sealed record PvpRotation(uint[] Emergency, uint[] Abilities, uint[] We
             [29495, 29489, 41450, 29490, 41449, 29488, 29487, 29486], []),
         [30] = new([43246, 43247, 43248], [41451, 29511, 29507],
             [29503, 41452, 29510, 29707, 29504, 29506, 29512, 29505, 29502, 29501, 29500], []),
-        [34] = new([29536, 43246, 43247, 43248, 29532], [29532, 41577, 29535, 29533, 29536],
+        [34] = new([43246, 43247, 43248, 29532], [29532, 41577, 29535, 29533, 29536],
             [41455, 41454, 29531, 29530, 29526, 29527, 29528, 29525, 29524, 29523], []),
         [39] = new([41457, 43246, 43247, 43248], [29548, 29549, 29547],
             [29554, 41458, 29544, 29543, 29546, 29545, 41456, 29540, 29539, 29538], []),
@@ -78,7 +79,7 @@ internal sealed record PvpRotation(uint[] Emergency, uint[] Abilities, uint[] We
     };
 
     internal static bool IgnoresGuard(uint id) => id is 43248 or 43251 or 29405 or 29490 or 29503 or 41457
-        or 41458 or 41488 or 41489 or 41490 or 29716 or >= 39174 and <= 39182;
+        or 41430 or 41458 or 41488 or 41489 or 41490 or 29716 or >= 39174 and <= 39182;
 
     internal static bool Burst(uint id) => id is 43243 or 43246 or 43247 or 43249 or 43250 or 43252 or
         41494 or 29409 or 41469 or 29549 or 29546 or 29481 or 29491 or 29236 or 29253 or 29511 or 39189;
@@ -113,6 +114,7 @@ internal sealed record PvpRotation(uint[] Emergency, uint[] Abilities, uint[] We
 
 internal sealed partial class PvpCombat
 {
+    private static readonly PvpJobOptions DefaultJobOptions = new();
     private uint sortedJob;
     private uint[]? lastOrder;
     private PvpRotation? sorted;
@@ -132,9 +134,9 @@ internal sealed partial class PvpCombat
 
     internal PvpIntent? Rotate()
     {
-        if (Mode == PvpRunMode.Off || WaitingForNinja || GuardLocked || Self.Has(4096) || Self.Has(3162) ||
+        if (Mode == PvpRunMode.Off || WaitingForNinja || ActionLocked ||
             !PvpRotation.Jobs.TryGetValue(Self.Job, out var job)) return null;
-        var options = Settings.Rotation.For(Self.Job);
+        var options = Settings.Rotation.Jobs.GetValueOrDefault(Self.Job) ?? DefaultJobOptions;
         if (options.Disabled || Settings.Rotation.OnlyCombat && !InCombat) return null;
         job = InPriorityOrder(job, options);
         var ally = WoundedAlly(options);
@@ -144,7 +146,7 @@ internal sealed partial class PvpCombat
             if (!InCombat) return null;
             var emergency = Self.Job switch
             {
-                23 or 24 or 34 => Stage(job.Emergency, true, false, 0, Self, ally, options, true),
+                23 or 24 => Stage(job.Emergency, true, false, 0, Self, ally, options, true),
                 19 when ally != null => Stage(job.Abilities, false, false, 0, Self, ally, options, true),
                 _ => null,
             };
@@ -186,10 +188,11 @@ internal sealed partial class PvpCombat
         for (var i = 0; i < actions.Length; i++)
         {
             var id = actions[i];
-            if (supportOnly && id is not (29066 or 29227 or 29400 or 29536)) continue;
+            if (supportOnly && id is not (29066 or 29227 or 29400)) continue;
+            var shortRangeOnly = PvpRotation.Moves(id) && !(cfg.Movement || options.AllowMovement || id == 29532 && options.Dash);
             if (cfg.Disabled.Contains(id) || options.DisabledSkills.Contains(id) || !cfg.Burst && PvpRotation.Burst(id) ||
                 PvpRotation.Role(id) && (!cfg.RoleActions || !options.RoleActions) ||
-                PvpRotation.Moves(id) && !(cfg.Movement || options.AllowMovement) && (target.Distance > 5 || id == 29399) ||
+                shortRangeOnly && (target.Distance > 5 || id == 29399) ||
                 PvpRotation.RequiresSwap(id) && Adjust(PvpRotation.Button(id)) != id) continue;
             var fallback = id is 39168 or 29393 && actions.AsSpan(0, i).Contains(id);
             if (!Condition(id, fallback, next, emergency, healing, target, injured, options)) continue;
@@ -214,8 +217,8 @@ internal sealed partial class PvpCombat
             }
             if (id is 29227 or 29400)
             {
-                var cleansable = Allies.Find(a => (a.Party && options.Esuna || a.Id == Self.Id) && a.Available &&
-                    a.Distance <= 30 && a.HasAny(Settings.Survival.PurifyStatuses));
+                var cleansable = Allies.Find(a => (a.Id == Self.Id ? !Settings.Survival.Purify : a.Party && options.Esuna) &&
+                    a.Available && a.Distance <= 30 && !PvpThreats.ImmuneToControl(a) && a.HasAny(Settings.Survival.PurifyStatuses));
                 if (cleansable == null) continue;
                 destination = cleansable;
             }
@@ -242,7 +245,9 @@ internal sealed partial class PvpCombat
                 {
                     var aim = PvpAoe.Solve(Self, Enemies, shape, minimum, 5, e =>
                         (!Settings.Targets.AvoidChiten || !e.Chiten) && (!e.Immune || cfg.IgnoreImmune.Contains(Self.Job)) &&
-                        (!e.Guard || PvpRotation.IgnoresGuard(id)));
+                        (!e.Guard || PvpRotation.IgnoresGuard(id)) && Visible(e),
+                        plan => (!shortRangeOnly || plan.Target.Distance <= 5) &&
+                            Ready(new(id, shape.Hostile ? plan.Target : destination, "职业循环", plan.Point)));
                     if (aim == null) continue;
                     if (shape.Hostile) destination = aim.Value.Target;
                     ground = aim.Value.Point;
@@ -258,12 +263,12 @@ internal sealed partial class PvpCombat
     private bool HitsEnough(PvpShape shape, PvpUnit target, int minimum)
     {
         var hits = 0;
-        var origin = shape.SelfArea || shape.Ground && shape.Range == 0 || shape.Type is 3 or 4 or 12 ? Self.Xz : target.Xz;
+        var origin = shape.FromSelf ? Self : target;
         foreach (var e in Enemies)
-            if (e.Available && e.Enemy && (!Settings.Targets.AvoidChiten || !e.Chiten) &&
+            if (e.Available && e.Enemy && MathF.Abs(e.Height - origin.Height) <= 5 && (!Settings.Targets.AvoidChiten || !e.Chiten) &&
                 (!e.Guard || PvpRotation.IgnoresGuard(shape.Id)) && (!e.Immune || Settings.Rotation.IgnoreImmune.Contains(Self.Job)) &&
-                PvpGeometry.Hits(target.Xz - Self.Xz, e.Xz - origin, shape.Type,
-                    shape.Radius, shape.Width) && ++hits >= minimum) return true;
+                PvpGeometry.Hits(target.Xz - Self.Xz, e.Xz - origin.Xz, shape.Type,
+                    shape.Radius, shape.Width) && Visible(e) && ++hits >= minimum) return true;
         return false;
     }
 
@@ -273,7 +278,7 @@ internal sealed partial class PvpCombat
         var best = float.MaxValue;
         foreach (var a in Allies)
         {
-            if (!a.Party || !a.Available || a.Id == Self.Id || a.Distance > 30 || a.Has(kardia ? 2872u : 1824u)) continue;
+            if (!a.Party || !a.Available || a.Id == Self.Id || a.Distance > 30 || a.Has(kardia ? 2872u : 2027u)) continue;
             var priority = kardia ? PvpJobs.Tank(a.Job) : !PvpJobs.Healer(a.Job) && !PvpJobs.Tank(a.Job);
             var score = a.Distance + (priority ? 0 : 100);
             if (score >= best) continue;
@@ -340,6 +345,7 @@ internal sealed partial class PvpCombat
             29483 => Has(3171) && (emergency ? o.EarthExpiry && Ends(3171) || Self.Percent <= o.Earth :
                 o.EarthAttack && Near(5)),
             29481 => InCombat && Near(6) && !Has(3170),
+            29492 => !Has(4302) && (Ends(3177, 2) || Ends(4404, 2) || e.Percent <= 50),
             29493 => o.Jump && Near(5),
             29503 => Has(1316),
             29507 or 29511 => !Has(1317),
@@ -350,7 +356,7 @@ internal sealed partial class PvpCombat
             29532 => !Has(3201) && (emergency ? !Near(5) && o.Dash : next is 29523 or 29524 or 29525),
             29533 => Near(5) && !Has(1240),
             29535 => o.MineuchiAny || e.Has(3202, Self.Id),
-            29536 => emergency ? Self.HasAny(Settings.Survival.PurifyStatuses) : Near(5),
+            29536 => !Self.HasAny(Settings.Survival.PurifyStatuses) && !PvpThreats.ImmuneToControl(Self) && Near(5),
             29526 or 29527 or 29528 => Has(3201),
             41457 => Ends(4308, 1),
             29543 or 29544 or 29548 => Has(2863),
@@ -384,13 +390,13 @@ internal sealed partial class PvpCombat
             29657 => Near(6),
             41473 => Has(3381),
             41474 => Has(3382),
-            29654 => Moving && Has(3215),
-            30897 => Moving && Has(3214),
+            29654 => (o.PreferIce || Moving) && Has(3215),
+            30897 => (o.PreferIce || Moving) && Has(3214),
             29653 => o.PreferIce || Moving || !Has(3212) && !Has(3213) && !Has(3381),
             41484 => Has(3228),
             41485 => Has(3229),
             41483 => !Has(3229) && !Has(3228) && !Has(4399),
-            29667 => e.Distance <= 5 && !Has(4403),
+            29667 => !Has(4400),
             41493 => Has(4321),
             41494 => next is 41492 or 41490 or 41491 && !Has(2282),
             41495 => Has(4322),

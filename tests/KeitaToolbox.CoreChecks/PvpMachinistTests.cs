@@ -75,4 +75,75 @@ public sealed class PvpMachinistTests
         Assert.IsFalse(reservation.Reserve(3000, 130));
         Assert.IsTrue(reservation.Reserve(3700, 1000));
     }
+
+    [TestMethod]
+    public void AnalysisPreparationIsAlignedToDrillAndYieldsToFasterShots()
+    {
+        var settings = new MachinistTriggerSettings { Enabled = true, HorizonSeconds = 5 };
+        var plan = Select(settings, Target, [new(Analysis), new(Drill, 3700)]);
+        Assert.AreEqual(Analysis, plan?.Next);
+        Assert.AreEqual(3700 - AnalysisDelayMs, plan?.WaitMs);
+        var shortWait = Select(settings, Target, [new(Analysis), new(Drill, 1200), new(EagleEye, 50)]);
+        Assert.AreEqual(EagleEye, shortWait?.Next);
+        Assert.AreEqual(50, shortWait?.WaitMs);
+    }
+
+    [TestMethod]
+    public void PermanentBardAurasAndLongestTimedBonusAffectBothPlanners()
+    {
+        var b = PvpTestData.Battle(31, PvpTestData.Actor(2, hp: 12500));
+        b.Self.Buff(3139, duration: 0).Buff(3145, duration: 0);
+        Assert.AreEqual(1.155m, b.Self.Effects.Bonuses.At(5000));
+        Assert.IsTrue(PvpSelection.CanFinish(b.Self, b.Enemies[0], 43251, b.Settings.Finish, MchArena.Crystal));
+        var effects = new MchEffects();
+        effects.Add(3154, 2100, 1, 2, MchArena.Crystal);
+        effects.Add(3154, 100, 1, 3, MchArena.Crystal);
+        var target = Target with { Bonuses = b.Self.Effects.WithTarget(effects) };
+        Assert.AreEqual(13860, Select(new() { Enabled = true }, target, [new(Drill)])?.Damage);
+    }
+
+    [TestMethod]
+    public void ExpiredAnalysisNeitherBlocksPreparationNorConfirmsIt()
+    {
+        var effects = new MchEffects();
+        effects.Add(3158, -10, 1, 1, MchArena.Crystal);
+        Assert.AreEqual(0, effects.AnalysisMs);
+        var target = Target with { AnalysisMs = -10 };
+        Assert.IsTrue((Shot with { Skill = Analysis }).Waiting(target, 1100));
+        Assert.AreEqual(Analysis, Select(new() { Enabled = true }, target, [new(Drill), new(Analysis)])?.Next);
+    }
+
+    [TestMethod]
+    public void RoarAndDuelApplyOncePerMatchingSource()
+    {
+        var effects = new MchEffects();
+        foreach (uint source in new uint[] { 2, 3, 3 }) effects.Add(3179, 5000, 1, source, MchArena.Crystal);
+        foreach (uint source in new uint[] { 3, 4 }) effects.Add(3242, 5000, 1, source, MchArena.Crystal);
+        Assert.AreEqual(0.5m, effects.Against(2));
+        Assert.AreEqual(0.425m, effects.Against(3));
+        Assert.AreEqual(0.85m, effects.Against(4));
+        Assert.AreEqual(1m, effects.Against(5));
+    }
+
+    [TestMethod]
+    public void SmallHealsCannotReplaceOrExtendALargerHeal()
+    {
+        var history = new MchObservation();
+        history.Observe(Target, 0, false);
+        var healed = Target with { Hp = 25000 };
+        history.Observe(healed, 200, false);
+        healed = healed with { Hp = 26110 };
+        Assert.AreEqual(15000, history.Observe(healed, 400, false).RecentHeal);
+        history.Observe(healed, 800, false);
+        history.Observe(healed, 1200, false);
+        Assert.AreEqual(1110, history.Observe(healed, 1700, false).RecentHeal);
+        Assert.AreEqual(0, history.Observe(healed, 1900, false).RecentHeal);
+    }
+
+    [TestMethod]
+    public void ExcessIncomingDamageDoesNotWrapToAnAvailableShot()
+    {
+        MchIncoming[] incoming = [new(10, int.MaxValue), new(100, 1000)];
+        Assert.IsNull(Select(new() { Enabled = true }, Target, [new(EagleEye)], incoming));
+    }
 }

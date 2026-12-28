@@ -66,8 +66,9 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         Plugin.PluginInterface.UiBuilder.Draw -= Draw;
         bar.Remove();
         ReleaseIpc();
-        DisableEvents();
         Reset(true);
+        input?.Dispose();
+        events?.Dispose();
     }
 
     private void Ended(IDutyStateEventArgs _)
@@ -243,8 +244,9 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         lastCombat = combat.InCombat;
         combat.Mode = r.EffectiveMode(job, combat.Duty, training, combat.InCombat, stopped);
         var mch = Plugin.Config.MachinistTrigger;
-        combat.MchOwnsLb = job == 31 && machinist != null && cfg.Finish.UseInMachinistPlan(MchSkill.Marksman, mch, training);
-        combat.MchOwnsEagle = job == 31 && machinist != null && cfg.Finish.UseInMachinistPlan(MchSkill.EagleEye, mch, training);
+        var planning = MachinistActive && machinist != null && cfg.Rotation.Mode != PvpRunMode.Teach;
+        combat.MchOwnsLb = planning && cfg.Finish.UseInMachinistPlan(MchSkill.Marksman, mch, training);
+        combat.MchOwnsEagle = planning && cfg.Finish.UseInMachinistPlan(MchSkill.EagleEye, mch, training);
 
         if (restoreAt != 0 && !watching) RestoreTarget();
         Scan(player);
@@ -384,7 +386,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             {
                 var id = s.StatusId;
                 if (id == 0) continue;
-                var remaining = s.RemainingTime;
+                var remaining = MathF.Max(0, s.RemainingTime);
                 var stacks = s.Param & 255;
                 var own = s.SourceId == character;
                 if (own && !harmful.ContainsKey(id))

@@ -17,7 +17,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
 {
     private readonly Action openSettings;
     private readonly Dictionary<uint, MchObservation> observations = new();
-    private readonly List<IBattleChara> enemies = new(48);
+    private readonly List<(IBattleChara Actor, MchTarget Snapshot, MchEffects Effects)> enemies = new(48);
     private readonly List<IBattleChara> casters = new(24);
     private readonly List<IBattleChara> nearby = new();
     private readonly List<uint> expired = new();
@@ -27,6 +27,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
     private MchSkill? nextSkill;
     private uint territory;
     private long nextScan;
+    private bool lastScanObservedOnly;
     private long nextPrune;
     private long retryAt;
     private MchRequest? pending;
@@ -38,6 +39,8 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
     private MchArena arena;
     internal bool Busy => pending != null || reserved;
     internal bool AwaitingHit => pending != null;
+    internal bool OwnsTarget => Plugin.Config.MachinistTrigger.AutoTarget &&
+        (Busy || followTarget != 0 && Environment.TickCount64 <= followUntil);
     internal Func<MchSkill, uint, bool>? SubmitAction { get; set; }
 
     internal void ObserveEffect(uint action, uint target, long time)
@@ -80,7 +83,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         nearby.Clear();
     }
 
-    internal void Update()
+    internal void Update(bool observeOnly = false)
     {
         var settings = Plugin.Config.MachinistTrigger;
         if (!settings.Enabled)
@@ -91,13 +94,14 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         }
 
         var now = Environment.TickCount64;
-        if (now < nextScan)
+        if (now < nextScan && (observeOnly || !lastScanObservedOnly))
             return;
+        lastScanObservedOnly = observeOnly;
         nextScan = now + (settings.FastScan ? 0 : 50);
         var client = Plugin.ClientState;
         if (!client.IsLoggedIn || client.IsGPosing || Plugin.Condition[ConditionFlag.BetweenAreas] ||
             Plugin.Condition[ConditionFlag.BetweenAreas51] || Plugin.Condition[ConditionFlag.LoggingOut] ||
-            Plugin.ObjectTable.LocalPlayer is not { } player || player.ClassJob.RowId != 31)
+            Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player || player.ClassJob.RowId != 31)
         {
             Suspend("等待切换为机工士");
             return;
@@ -110,17 +114,26 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         if (territory != client.TerritoryType)
         {
             Reset("正在寻找斩杀机会");
-            territory = client.TerritoryType;
-            arena = territory == 250 ? MchArena.Training :
-                Plugin.Data.GetExcelSheet<TerritoryType>().GetRow(territory).TerritoryIntendedUse.RowId switch
+            var zone = client.TerritoryType;
+            if (zone == 250) arena = MchArena.Training;
+            else
+            {
+                if (!Plugin.Data.GetExcelSheet<TerritoryType>().TryGetRow(zone, out var row))
+                {
+                    Suspend("等待区域数据");
+                    return;
+                }
+                arena = row.TerritoryIntendedUse.RowId switch
                 {
                     18 => MchArena.Frontline,
                     39 => MchArena.RivalWings,
                     _ => MchArena.Crystal,
                 };
+            }
+            territory = zone;
         }
 
-        if (player.IsDead || !player.IsTargetable || player.CurrentHp == 0 || player.Address == 0 || player.StatusList.Address == 0 ||
+        if (player.IsDead || !player.IsTargetable || player.CurrentHp == 0 || player.StatusList.Address == 0 ||
             Plugin.Condition[ConditionFlag.Mounted] || Plugin.Condition[ConditionFlag.Occupied] ||
             Plugin.Condition[ConditionFlag.WatchingCutscene] || Plugin.Condition[ConditionFlag.OccupiedInCutSceneEvent])
         {
@@ -135,7 +148,7 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         }
         try
         {
-            Scan(player, self, settings, now);
+            Scan(player, self, settings, now, observeOnly);
         }
         finally
         {
@@ -145,72 +158,89 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
         }
     }
 
-    private unsafe void Scan(IPlayerCharacter player, in MchEffects self, MachinistTriggerSettings settings, long now)
+    private void ObserveEnemy(IBattleChara actor, in MchEffects self, long now, ref bool hold)
     {
-        nextSkill = null;
-        reserved = false;
+        var effects = ReadEffects(actor);
+        var id = actor.EntityId;
+        var snapshot = new MchTarget((int)actor.CurrentHp, (int)actor.MaxHp, actor.ShieldPercentage,
+            actor.ClassJob.RowId, arena, self.Against(id) * effects.Taken, effects.BattleHigh, effects.Guarded,
+            effects.Invulnerable || effects.Mesotes && !self.HasPain,
+            false, self.AnalysisMs, Bonuses: self.WithTarget(effects));
+        if (!observations.TryGetValue(id, out var history))
+            observations[id] = history = new MchObservation();
+        var ownHit = false;
+        if (pending is { } request && request.Target == id)
+        {
+            hold = request.Waiting(snapshot, now);
+            if (!hold)
+            {
+                timing.Record(request, snapshot, now);
+                ownHit = request.Skill != MchSkill.Analysis &&
+                    (snapshot.Hp < request.Hp || snapshot.ShieldPercent < request.Shield);
+            }
+        }
+        snapshot = history.Observe(snapshot, now, ownHit);
+        enemies.Add((actor, snapshot, effects));
+    }
+
+    private unsafe void Scan(IPlayerCharacter player, in MchEffects self, MachinistTriggerSettings settings, long now,
+        bool observeOnly)
+    {
         var manager = ActionManager.Instance();
         if (manager == null)
         {
             Reset("等待动作管理器");
             return;
         }
+        var hold = pending is { Skill: MchSkill.Analysis } analysis &&
+            self.AnalysisMs <= 0 && now - analysis.Sent < 1600;
         if (arena == MchArena.Training)
         {
-            if (Plugin.Targets.Target is not IBattleNpc { NameId: 541 } dummy || !IsLive(dummy))
+            if (Plugin.Targets.Target is not IBattleNpc { Address: not 0, NameId: 541 } dummy || !IsLive(dummy))
             {
                 Reset("请选中木人");
                 return;
             }
-            enemies.Add(dummy);
+            ObserveEnemy(dummy, self, now, ref hold);
         }
         else
         {
             foreach (var actor in Plugin.ObjectTable.PlayerObjects)
             {
-                if (actor is not IPlayerCharacter || actor.EntityId == player.EntityId || !IsLive(actor) ||
+                if (actor is not IPlayerCharacter || !IsLive(actor) || actor.EntityId == player.EntityId ||
                     Vector3.DistanceSquared(actor.Position, player.Position) > 55 * 55)
                     continue;
                 if (IsEnemy(actor))
-                    enemies.Add(actor);
+                    ObserveEnemy(actor, self, now, ref hold);
                 else if (actor.IsCasting && (actor.StatusFlags & (StatusFlags.PartyMember | StatusFlags.AllianceMember)) != 0)
                     casters.Add(actor);
             }
         }
         Prune(now);
+        if (now > followUntil) followTarget = 0;
+        if (hold)
+        {
+            statusText = pending?.Skill == MchSkill.Analysis ? "等待分析生效" : "等待目标血量更新";
+            return;
+        }
+        pending = null;
+        reserved = false;
+        nextSkill = null;
+        if (observeOnly) return;
+
         Span<MchCandidate> available = stackalloc MchCandidate[SkillOrder.Length];
         var count = GetAvailable(manager, player, self, settings, available);
         var checkedNearby = false;
         Span<MchCandidate> usable = stackalloc MchCandidate[SkillOrder.Length];
         Span<MchIncoming> incoming = stackalloc MchIncoming[24];
         Decision? best = null;
-        var previous = pending;
-        var hold = previous is { Skill: MchSkill.Analysis } analysis &&
-                   self.AnalysisMs == 0 && now - analysis.Sent < 1600;
-        if (now > followUntil)
-            followTarget = 0;
-        foreach (var actor in enemies)
+        foreach (var (actor, observed, effects) in enemies)
         {
-            var effects = ReadEffects(actor);
-            if (Plugin.Config.Pvp.Targets.AvoidChiten && actor.ClassJob.RowId == 34 && effects.Chiten)
+            if (observed.Invulnerable || count == 0 ||
+                Plugin.Config.Pvp.Targets.AvoidChiten && observed.Job == 34 && effects.Chiten)
                 continue;
             var id = actor.EntityId;
-            var snapshot = new MchTarget((int)actor.CurrentHp, (int)actor.MaxHp, actor.ShieldPercentage,
-                actor.ClassJob.RowId, arena, self.Against(id) * effects.Taken, effects.BattleHigh, effects.Guarded,
-                effects.Invulnerable || effects.Mesotes && !self.HasPain,
-                false, self.AnalysisMs, Bonuses: self.WithTarget(effects));
-            if (!observations.TryGetValue(id, out var history))
-                observations[id] = history = new MchObservation();
-            var ownHit = previous is { } attack && attack.Target == id && attack.Skill != MchSkill.Analysis;
-            snapshot = history.Observe(snapshot, now, ownHit);
-            if (previous is { } request && request.Target == id)
-            {
-                hold = request.Waiting(snapshot, now);
-                if (!hold) timing.Record(request, snapshot, now);
-            }
-            if (snapshot.Invulnerable || count == 0 || hold)
-                continue;
-
+            var snapshot = observed;
             var used = 0;
             var distance = Vector3.Distance(player.Position, actor.Position) - player.HitboxRadius - actor.HitboxRadius;
             foreach (var candidate in available[..count])
@@ -241,12 +271,6 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
                 best = new Decision(actor, snapshot, valid);
         }
 
-        if (hold)
-        {
-            statusText = previous?.Skill == MchSkill.Analysis ? "等待分析生效" : "等待目标血量更新";
-            return;
-        }
-        pending = null;
         if (best is not { } decision)
         {
             statusText = "正在寻找斩杀机会";
@@ -325,9 +349,9 @@ internal sealed partial class MachinistTriggerFeature : IDisposable
     {
         foreach (var obj in Plugin.ObjectTable)
         {
-            if (obj is not IBattleChara actor || actor.EntityId == player.EntityId ||
+            if (obj is not IBattleChara actor || !IsLive(actor) || actor.EntityId == player.EntityId ||
                 Vector3.Distance(player.Position, actor.Position) > 12 + actor.HitboxRadius + player.HitboxRadius ||
-                !IsLive(actor) || !IsEnemy(actor))
+                !IsEnemy(actor))
                 continue;
             nearby.Add(actor);
         }

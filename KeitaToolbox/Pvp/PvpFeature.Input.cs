@@ -22,12 +22,12 @@ internal sealed unsafe partial class PvpFeature
             DisableInput();
             return;
         }
-        if (input != null || combat.Now < retryInputAt) return;
+        if (input is { IsEnabled: true } || combat.Now < retryInputAt) return;
         try
         {
             var address = (nint)ActionManager.MemberFunctionPointers.UseAction;
             if (address == 0) throw new InvalidOperationException("Action input unavailable.");
-            input = Plugin.Interop.HookFromAddress<ActionManager.Delegates.UseAction>(address, OnUseAction);
+            input ??= Plugin.Interop.HookFromAddress<ActionManager.Delegates.UseAction>(address, OnUseAction);
             input.Enable();
             inputError = false;
         }
@@ -42,14 +42,13 @@ internal sealed unsafe partial class PvpFeature
 
     private void DisableInput()
     {
-        input?.Dispose();
-        input = null;
+        if (input is { IsEnabled: true }) input.Disable();
     }
 
     private bool OnUseAction(ActionManager* manager, ActionType type, uint id, ulong targetId, uint extra,
         ActionManager.UseActionMode mode, uint combo, bool* area)
     {
-        var original = input!.Original;
+        var original = input!.OriginalDisposeSafe;
         try
         {
             if (!submitting && type == ActionType.Action && id != 0 &&
@@ -90,13 +89,13 @@ internal sealed unsafe partial class PvpFeature
         var selected = Plugin.Targets.Target?.EntityId ?? 0;
         var current = targetId is 0 or 0xE0000000 ? selected : (uint)targetId;
         PvpUnit? aim = null;
-        if (ManualAim && Config.Limit.DirectionAction(job) == id && !combat.GuardLocked &&
+        if (ManualAim && Config.Limit.DirectionAction(job) == id && !combat.ActionLocked &&
             !manager->ActionQueued && manager->AnimationLock <= 0 && manager->AreaTargetingActionId == 0)
         {
             var best = PvpLimitBreak.Decide(combat.Self, combat.Enemies, combat.Allies, shape, Config.Limit,
-                shape.Hostile ? current : selected, e => CanUse(new(id, e, "手动选向", Limit: true)), true);
+                shape.Hostile ? current : selected, e => CanUse(new(id, e, "手动选向", Limit: true), manualAim: true), true);
             if (best is { } plan && Plugin.ObjectTable.SearchById(plan.Target.Id) is
-                IPlayerCharacter { IsDead: false, IsTargetable: true, Address: not 0 } actor &&
+                IPlayerCharacter { Address: not 0, IsDead: false, IsTargetable: true, CurrentHp: > 0 } actor &&
                 IsEnemy(actor)) aim = plan.Target;
         }
 
