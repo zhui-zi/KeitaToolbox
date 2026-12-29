@@ -73,13 +73,20 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     public void DrawCharacterAndInterfaceSettings()
     {
-        if (!ImGui.CollapsingHeader("装备与雇员服务"))
+        using var card = PluginUi.BeginFeatureCard(
+            "void.gear_retainer",
+            "装备与雇员服务",
+            "快捷唤起虚空修理工与传唤铃",
+            badgeText: "快捷工具",
+            badgeTone: StatusTone.Info,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         if (ImGui.Button("虚空修理工"))
             OpenRepair();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("打开虚空修理工（需周围存在NPC）");
+            ImGui.SetTooltip("打开虚空修理工（需周围存在 NPC）");
 
         ImGui.SameLine();
         if (ImGui.Button("虚空传唤铃"))
@@ -93,7 +100,14 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     public void DrawPartyAndTradeSettings()
     {
-        if (!ImGui.CollapsingHeader("储物与商店服务"))
+        using var card = PluginUi.BeginFeatureCard(
+            "void.storage_shop",
+            "储物与商店服务",
+            "快捷打开部队储物柜与 4 级双色宝石商店",
+            badgeText: "快捷工具",
+            badgeTone: StatusTone.Info,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         if (ImGui.Button("部队储物柜"))
@@ -102,10 +116,10 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
             ImGui.SetTooltip("打开部队储物柜");
 
         ImGui.SameLine();
-        if (ImGui.Button("双色宝石4级商店（图莱尤拉）"))
+        if (ImGui.Button("双色宝石 4 级商店（图莱尤拉）"))
             OpenBicolorShop();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("无视等级限制打开当前地图的4级双色宝石商店");
+            ImGui.SetTooltip("无视等级限制打开当前地图的 4 级双色宝石商店");
 
         Plugin.DrawHelp("通过游戏事件打开储物与商店服务。");
         Plugin.DrawCommandHelp("/ktb chest", "/ktb bicolor");
@@ -173,42 +187,62 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     private void DrawAetheryteUnlocks()
     {
-        if (!ImGui.CollapsingHeader("虚空水晶共鸣"))
+        var unlockedCount = aetherytes.Count(entry => entry.IsUnlocked);
+        var badge = aetherytes.Count > 0 ? $"{unlockedCount}/{aetherytes.Count}" : "无水晶";
+        var tone = aetherytes.Count == 0
+            ? StatusTone.Neutral
+            : unlockedCount == aetherytes.Count ? StatusTone.Success : StatusTone.Info;
+        using var card = PluginUi.BeginFeatureCard(
+            "void.aetheryte",
+            "虚空水晶共鸣",
+            "查看并解锁当前地图的大水晶与城内以太之光",
+            badgeText: badge,
+            badgeTone: tone);
+        if (!card.IsOpen)
             return;
 
         if (aetherytes.Count == 0)
         {
-            Plugin.DrawDisabledWrapped("当前地形没有可供解锁的水晶!");
+            Plugin.DrawDisabledWrapped("当前地图没有可供解锁的水晶。");
             return;
         }
 
+        var scale = PluginUi.Scale;
         var aethernetEntries = aetherytes.Where(entry => entry.IsAethernet).ToList();
         if (aethernetEntries.Count > 0)
         {
-            ImGui.TextUnformatted("城内以太之光:");
-            foreach (var entry in aethernetEntries)
+            PluginUi.DrawSectionHeader("城内以太之光");
+            var rightBound = ImGui.GetCursorScreenPos().X + MathF.Max(100f * scale, ImGui.GetContentRegionAvail().X - PluginUi.CurrentRightInset);
+            for (var i = 0; i < aethernetEntries.Count; i++)
             {
+                var entry = aethernetEntries[i];
+                var buttonWidth = ImGui.CalcTextSize(entry.AethernetName).X + ImGui.GetStyle().FramePadding.X * 2f + 4f * scale;
+                if (i > 0)
+                {
+                    ImGui.SameLine(0f, 6f * scale);
+                    if (ImGui.GetCursorScreenPos().X + buttonWidth > rightBound)
+                        ImGui.NewLine();
+                }
+
                 if (ImGui.SmallButton($"{entry.AethernetName}##Aethernet-{entry.Id}"))
                     UnlockAetheryte(entry.Id);
-                ImGui.SameLine();
             }
-            ImGui.NewLine();
-            ImGui.Separator();
         }
 
-        ImGui.TextUnformatted("水晶解锁:");
+        PluginUi.DrawSectionHeader("水晶列表");
         foreach (var entry in aetherytes)
         {
             var displayName = entry.IsAethernet
-                ? $"({entry.AethernetName})"
+                ? $"（{entry.AethernetName}）"
                 : entry.Name;
             var status = entry.IsUnlocked
-                ? "[已解锁]"
+                ? " [已解锁]"
                 : entry.PrerequisiteComplete
                     ? string.Empty
-                    : "[前置任务未完成]";
+                    : " [前置任务未完成]";
 
-            ImGui.TextUnformatted($"{entry.Id} | {displayName} {status}");
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted($"{entry.Id} | {displayName}{status}");
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetTooltip(entry.IsUnlocked
@@ -228,18 +262,30 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     private void DrawAetherCurrentUnlocks()
     {
-        if (!ImGui.CollapsingHeader("风脉解锁"))
+        var unlockedCount = aetherCurrents.Count(entry => entry.IsUnlocked);
+        var badge = aetherCurrents.Count > 0 ? $"{unlockedCount}/{aetherCurrents.Count}" : "无风脉";
+        var tone = aetherCurrents.Count == 0
+            ? StatusTone.Neutral
+            : unlockedCount == aetherCurrents.Count ? StatusTone.Success : StatusTone.Info;
+        using var card = PluginUi.BeginFeatureCard(
+            "void.aether_current",
+            "风脉解锁",
+            "查看并解锁当前地图的野外风脉泉",
+            badgeText: badge,
+            badgeTone: tone);
+        if (!card.IsOpen)
             return;
 
         if (aetherCurrents.Count == 0)
         {
-            Plugin.DrawDisabledWrapped("当前地形没有可供解锁的风脉泉!");
+            Plugin.DrawDisabledWrapped("当前地图没有可供解锁的风脉泉。");
             return;
         }
 
         foreach (var entry in aetherCurrents)
         {
             var status = entry.IsUnlocked ? " [已解锁]" : string.Empty;
+            ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted($"{entry.Id} | 风脉泉{status}");
             if (ImGui.IsItemHovered())
             {
@@ -258,7 +304,13 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     private void DrawBattlefieldPoints()
     {
-        if (!ImGui.CollapsingHeader("战场点位交互", ImGuiTreeNodeFlags.DefaultOpen))
+        using var card = PluginUi.BeginFeatureCard(
+            "pvp.battlefield_points",
+            "战场点位交互",
+            "远程摸点与快捷交互窗口",
+            enabled: Plugin.Config.Features.FrontlineRemoteInteraction,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawBattlefieldTools(true);
@@ -278,10 +330,10 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
         ImGui.Separator();
         if (showWindowButton)
         {
-            if (ImGui.Button("独立窗口##OpenBattlefieldWindow"))
+            if (ImGui.Button("打开独立摸点窗口##OpenBattlefieldWindow"))
                 battlefieldWindowOpen = true;
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("打开独立的 PVP 窗口");
+                ImGui.SetTooltip("打开独立的 PvP 点位交互窗口");
             Plugin.DrawCommandHelp("/ktb bf");
         }
 
@@ -294,8 +346,8 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
         if (!battlefieldWindowOpen)
             return;
 
-        ImGui.SetNextWindowSize(new System.Numerics.Vector2(420f, 0f), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin("PVP##BattlefieldTouchWindow", ref battlefieldWindowOpen))
+        ImGui.SetNextWindowSize(new System.Numerics.Vector2(420f * PluginUi.Scale, 0f), ImGuiCond.FirstUseEver);
+        if (!ImGui.Begin("PVP 点位交互##BattlefieldTouchWindow", ref battlefieldWindowOpen))
         {
             ImGui.End();
             return;
@@ -308,7 +360,7 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
             ShatterTerritoryId => "尘封秘岩",
             _ => "非战场地图",
         };
-        ImGui.TextUnformatted($"当前地图: {mapName} ({territory})");
+        ImGui.TextUnformatted($"当前地图：{mapName} ({territory})");
         ImGui.Separator();
         DrawBattlefieldTools(false);
         ImGui.End();
@@ -491,25 +543,25 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
         return true;
     }
 
-    private static void OpenRepair()
+    internal static void OpenRepair()
     {
         if (SendPlayerEvent(RepairEventId))
             Plugin.Chat.Print("[Keita 工具箱] 已打开虚空修理工。");
     }
 
-    private static void OpenCompanyChest()
+    internal static void OpenCompanyChest()
     {
         if (SendPlayerEvent(CompanyChestEventId))
             Plugin.Chat.Print("[Keita 工具箱] 已打开部队储物柜。");
     }
 
-    private static void OpenSummoningBell()
+    internal static void OpenSummoningBell()
     {
         if (SendPlayerEvent(SummoningBellEventId))
             Plugin.Chat.Print("[Keita 工具箱] 已打开传唤铃。");
     }
 
-    private static void OpenBicolorShop()
+    internal static void OpenBicolorShop()
     {
         if (!CanSend())
             return;

@@ -51,6 +51,15 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
 
     public bool IsHooksActive => hookInstalled;
 
+    internal void ToggleEnabled()
+    {
+        var settings = Plugin.Config.WindowBlur;
+        settings.Enabled = !settings.Enabled;
+        if (settings.Enabled)
+            renderer.ResetFault();
+        Plugin.Config.Save();
+    }
+
     internal static bool ShouldSoftenWindow(string windowName)
     {
         var settings = Plugin.Config.WindowBlur;
@@ -128,7 +137,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
     public void DrawSettings()
     {
         var settings = Plugin.Config.WindowBlur;
-        var scale = MathF.Max(1f, ImGuiHelpers.GlobalScale);
+        var scale = PluginUi.Scale;
 
         Plugin.DrawFeatureToggle(
             "全局主题模糊（ComputeShader 高斯磨砂）",
@@ -152,210 +161,236 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         DrawPresetRow(settings);
         ImGui.Spacing();
 
-        if (ImGui.CollapsingHeader("模糊与磨砂质感", ImGuiTreeNodeFlags.DefaultOpen))
+        using (var blurCard = PluginUi.BeginFeatureCard(
+            "ui.window_blur",
+            "模糊与磨砂质感",
+            "高斯迭代次数、扩散半径、去饱和度与玻璃描边",
+            badgeText: $"{settings.BlurIterations} 次 · {settings.BlurRadius:0.00}x",
+            badgeTone: settings.Enabled ? StatusTone.Info : StatusTone.Neutral,
+            defaultOpen: true))
         {
-            ImGui.SetNextItemWidth(240f * scale);
-            var iterations = settings.BlurIterations;
-            if (ImGui.SliderInt("模糊迭代次数", ref iterations, WindowBlurPolicy.MinIterations, WindowBlurPolicy.MaxIterations))
+            if (blurCard.IsOpen)
             {
-                settings.BlurIterations = iterations;
-                Plugin.Config.Save();
-            }
-            Plugin.DrawHelp("每增加 1 次都会执行一轮水平 + 垂直 13-tap 高斯模糊。推荐 2~4 次。");
-
-            ImGui.SetNextItemWidth(240f * scale);
-            var radius = settings.BlurRadius;
-            if (ImGui.SliderFloat("采样扩散半径", ref radius, WindowBlurPolicy.MinBlurRadius, WindowBlurPolicy.MaxBlurRadius, "%.2fx"))
-            {
-                settings.BlurRadius = radius;
-                Plugin.Config.Save();
-            }
-            Plugin.DrawHelp("控制每轮高斯的扩散步长；数值越大模糊范围越宽、越柔和。");
-
-            var halfRes = settings.HalfResolution;
-            if (ImGui.Checkbox("自动降采样模糊（推荐，高分屏/4K 下更细腻且大幅降低 GPU 开销）", ref halfRes))
-            {
-                settings.HalfResolution = halfRes;
-                Plugin.Config.Save();
-            }
-
-            ImGui.SetNextItemWidth(240f * scale);
-            var desaturationPct = settings.Desaturation * 100f;
-            if (ImGui.SliderFloat("背景去饱和度", ref desaturationPct, WindowBlurPolicy.MinDesaturation * 100f, WindowBlurPolicy.MaxDesaturation * 100f, "%.0f%%"))
-            {
-                settings.Desaturation = desaturationPct / 100f;
-                Plugin.Config.Save();
-            }
-            Plugin.DrawHelp("轻微降低模糊背景的色彩饱和度，避免亮色游戏画面干扰 UI 文字辨识度。");
-
-            ImGui.SetNextItemWidth(240f * scale);
-            var brightnessPct = settings.Brightness * 100f;
-            if (ImGui.SliderFloat("模糊背景亮度", ref brightnessPct, WindowBlurPolicy.MinBrightness * 100f, WindowBlurPolicy.MaxBrightness * 100f, "%.0f%%"))
-            {
-                settings.Brightness = brightnessPct / 100f;
-                Plugin.Config.Save();
-            }
-
-            ImGui.SetNextItemWidth(240f * scale);
-            var overlayAlpha = settings.FrostedOverlayAlpha;
-            if (ImGui.SliderFloat("额外磨砂着色浓度", ref overlayAlpha, WindowBlurPolicy.MinOverlayAlpha, WindowBlurPolicy.MaxOverlayAlpha, "%.2f"))
-            {
-                settings.FrostedOverlayAlpha = overlayAlpha;
-                Plugin.Config.Save();
-            }
-
-            ImGui.SameLine();
-            var overlayColor = settings.FrostedOverlayColor;
-            if (ImGui.ColorEdit3("##FrostedOverlayColor", ref overlayColor, ImGuiColorEditFlags.NoInputs))
-            {
-                settings.FrostedOverlayColor = overlayColor;
-                Plugin.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("磨砂底层叠色（位于模糊画面之上、窗口背景之下）");
-
-            var showBorder = settings.ShowGlassBorder;
-            if (ImGui.Checkbox("绘制玻璃边缘微光描边", ref showBorder))
-            {
-                settings.ShowGlassBorder = showBorder;
-                Plugin.Config.Save();
-            }
-            if (settings.ShowGlassBorder)
-            {
-                ImGui.Indent();
-                ImGui.SetNextItemWidth(220f * scale);
-                var borderAlpha = settings.BorderHighlightAlpha;
-                if (ImGui.SliderFloat("描边透明度", ref borderAlpha, WindowBlurPolicy.MinBorderAlpha, WindowBlurPolicy.MaxBorderAlpha, "%.2f"))
+                ImGui.SetNextItemWidth(240f * scale);
+                var iterations = settings.BlurIterations;
+                if (ImGui.SliderInt("模糊迭代次数", ref iterations, WindowBlurPolicy.MinIterations, WindowBlurPolicy.MaxIterations))
                 {
-                    settings.BorderHighlightAlpha = borderAlpha;
+                    settings.BlurIterations = iterations;
                     Plugin.Config.Save();
                 }
-                ImGui.Unindent();
-            }
-        }
+                Plugin.DrawHelp("每增加 1 次都会执行一轮水平 + 垂直 13-tap 高斯模糊。推荐 2~4 次。");
 
-        ImGui.Spacing();
-        if (ImGui.CollapsingHeader("卫月主题适配", ImGuiTreeNodeFlags.DefaultOpen))
-        {
-            var overrideOpacity = settings.OverrideThemeOpacity;
-            if (ImGui.Checkbox("自动柔化已模糊窗口的背景不透明度", ref overrideOpacity))
-            {
-                settings.OverrideThemeOpacity = overrideOpacity;
-                Plugin.Config.Save();
-            }
-            Plugin.DrawHelp(
-                "仅对本帧实际施加模糊的窗口直接柔化其背景与标题栏绘制顶点，绝不改写共享的 ImGui 全局主题，" +
-                "因此不会影响卫月样式编辑器保存/切换主题，也不会误改已排除窗口的透明度。");
-
-            if (settings.OverrideThemeOpacity)
-            {
-                ImGui.Indent();
-                ImGui.SetNextItemWidth(220f * scale);
-                var winAlpha = settings.WindowBgMaxAlpha;
-                if (ImGui.SliderFloat("普通窗口背景上限", ref winAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                ImGui.SetNextItemWidth(240f * scale);
+                var radius = settings.BlurRadius;
+                if (ImGui.SliderFloat("采样扩散半径", ref radius, WindowBlurPolicy.MinBlurRadius, WindowBlurPolicy.MaxBlurRadius, "%.2fx"))
                 {
-                    settings.WindowBgMaxAlpha = winAlpha;
+                    settings.BlurRadius = radius;
+                    Plugin.Config.Save();
+                }
+                Plugin.DrawHelp("控制每轮高斯的扩散步长；数值越大模糊范围越宽、越柔和。");
+
+                var halfRes = settings.HalfResolution;
+                if (ImGui.Checkbox("自动降采样模糊（推荐，高分屏/4K 下更细腻且大幅降低 GPU 开销）", ref halfRes))
+                {
+                    settings.HalfResolution = halfRes;
                     Plugin.Config.Save();
                 }
 
-                ImGui.SetNextItemWidth(220f * scale);
-                var popupAlpha = settings.PopupBgMaxAlpha;
-                if (ImGui.SliderFloat("弹窗/菜单背景上限", ref popupAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                ImGui.SetNextItemWidth(240f * scale);
+                var desaturationPct = settings.Desaturation * 100f;
+                if (ImGui.SliderFloat("背景去饱和度", ref desaturationPct, WindowBlurPolicy.MinDesaturation * 100f, WindowBlurPolicy.MaxDesaturation * 100f, "%.0f%%"))
                 {
-                    settings.PopupBgMaxAlpha = popupAlpha;
+                    settings.Desaturation = desaturationPct / 100f;
+                    Plugin.Config.Save();
+                }
+                Plugin.DrawHelp("轻微降低模糊背景的色彩饱和度，避免亮色游戏画面干扰 UI 文字辨识度。");
+
+                ImGui.SetNextItemWidth(240f * scale);
+                var brightnessPct = settings.Brightness * 100f;
+                if (ImGui.SliderFloat("模糊背景亮度", ref brightnessPct, WindowBlurPolicy.MinBrightness * 100f, WindowBlurPolicy.MaxBrightness * 100f, "%.0f%%"))
+                {
+                    settings.Brightness = brightnessPct / 100f;
                     Plugin.Config.Save();
                 }
 
-                ImGui.SetNextItemWidth(220f * scale);
-                var titleAlpha = settings.TitleBgMaxAlpha;
-                if (ImGui.SliderFloat("标题栏背景上限", ref titleAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                ImGui.SetNextItemWidth(240f * scale);
+                var overlayAlpha = settings.FrostedOverlayAlpha;
+                if (ImGui.SliderFloat("额外磨砂着色浓度", ref overlayAlpha, WindowBlurPolicy.MinOverlayAlpha, WindowBlurPolicy.MaxOverlayAlpha, "%.2f"))
                 {
-                    settings.TitleBgMaxAlpha = titleAlpha;
+                    settings.FrostedOverlayAlpha = overlayAlpha;
                     Plugin.Config.Save();
                 }
-                ImGui.Unindent();
-            }
 
-            var suppressNative = settings.SuppressDalamudNativeBlur;
-            if (ImGui.Checkbox("接管并关闭卫月原生单窗口 Kawase 模糊（防止重糊与多 Pass 掉帧）", ref suppressNative))
-            {
-                settings.SuppressDalamudNativeBlur = suppressNative;
-                Plugin.Config.Save();
-            }
-            Plugin.DrawHelp("仅在自定义模糊贴图成功注入该窗口时才会屏蔽卫月原生模糊，切换降采样或重建纹理时平滑衔接。");
-        }
-
-        ImGui.Spacing();
-        if (ImGui.CollapsingHeader("作用范围与排除名单"))
-        {
-            var blurNormal = settings.BlurNormalWindows;
-            if (ImGui.Checkbox("普通窗口（含卫月本体、WindowSystem 与裸 ImGui.Begin 插件）", ref blurNormal))
-            {
-                settings.BlurNormalWindows = blurNormal;
-                Plugin.Config.Save();
-            }
-
-            var blurPopups = settings.BlurPopupsAndMenus;
-            if (ImGui.Checkbox("弹窗、下拉框、右键菜单、二级菜单与模态对话框", ref blurPopups))
-            {
-                settings.BlurPopupsAndMenus = blurPopups;
-                Plugin.Config.Save();
-            }
-
-            var blurTooltips = settings.BlurTooltips;
-            if (ImGui.Checkbox("鼠标悬停提示框（Tooltip）", ref blurTooltips))
-            {
-                settings.BlurTooltips = blurTooltips;
-                Plugin.Config.Save();
-            }
-
-            var skipBuiltIn = settings.SkipBuiltInGlassPlugins;
-            if (ImGui.Checkbox("自动跳过自带玻璃/模糊效果的插件（如 AE4、MissFisher）", ref skipBuiltIn))
-            {
-                settings.SkipBuiltInGlassPlugins = skipBuiltIn;
-                Plugin.Config.Save();
-            }
-
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            ImGui.SetNextItemWidth(280f * scale);
-            ImGui.InputTextWithHint("##WindowBlurExcludeInput", "输入窗口名、###稳定ID 或 前缀*", ref customExcludeInput, 128);
-            ImGui.SameLine();
-            if (ImGui.Button("添加排除"))
-            {
-                AddExclusionPattern(customExcludeInput);
-                customExcludeInput = string.Empty;
-            }
-
-            if (settings.ExcludedWindows.Count > 0)
-            {
-                ImGui.Spacing();
-                for (var i = 0; i < settings.ExcludedWindows.Count; i++)
+                ImGui.SameLine();
+                var overlayColor = settings.FrostedOverlayColor;
+                if (ImGui.ColorEdit3("##FrostedOverlayColor", ref overlayColor, ImGuiColorEditFlags.NoInputs))
                 {
-                    var pattern = settings.ExcludedWindows[i];
-                    ImGui.PushID(i);
-                    if (ImGui.SmallButton("移除"))
+                    settings.FrostedOverlayColor = overlayColor;
+                    Plugin.Config.Save();
+                }
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("磨砂底层叠色（位于模糊画面之上、窗口背景之下）");
+
+                var showBorder = settings.ShowGlassBorder;
+                if (ImGui.Checkbox("绘制玻璃边缘微光描边", ref showBorder))
+                {
+                    settings.ShowGlassBorder = showBorder;
+                    Plugin.Config.Save();
+                }
+                if (settings.ShowGlassBorder)
+                {
+                    ImGui.Indent();
+                    ImGui.SetNextItemWidth(220f * scale);
+                    var borderAlpha = settings.BorderHighlightAlpha;
+                    if (ImGui.SliderFloat("描边透明度", ref borderAlpha, WindowBlurPolicy.MinBorderAlpha, WindowBlurPolicy.MaxBorderAlpha, "%.2f"))
                     {
-                        settings.ExcludedWindows.RemoveAt(i);
+                        settings.BorderHighlightAlpha = borderAlpha;
                         Plugin.Config.Save();
-                        ImGui.PopID();
-                        break;
                     }
-                    ImGui.SameLine();
-                    ImGui.TextUnformatted(pattern);
-                    ImGui.PopID();
+                    ImGui.Unindent();
                 }
-            }
-            else
-            {
-                Plugin.DrawDisabledWrapped("当前没有手动添加的排除窗口。");
             }
         }
 
-        ImGui.Spacing();
-        inspectorExpanded = ImGui.CollapsingHeader("实时窗口检测与快捷排除");
+        using (var themeCard = PluginUi.BeginFeatureCard(
+            "ui.window_blur_theme",
+            "卫月主题适配",
+            "背景不透明度柔化与原生模糊接管",
+            enabled: settings.OverrideThemeOpacity,
+            defaultOpen: true))
+        {
+            if (themeCard.IsOpen)
+            {
+                var overrideOpacity = settings.OverrideThemeOpacity;
+                if (ImGui.Checkbox("自动柔化已模糊窗口的背景不透明度", ref overrideOpacity))
+                {
+                    settings.OverrideThemeOpacity = overrideOpacity;
+                    Plugin.Config.Save();
+                }
+                Plugin.DrawHelp(
+                    "仅对本帧实际施加模糊的窗口直接柔化其背景与标题栏绘制顶点，绝不改写共享的 ImGui 全局主题，" +
+                    "因此不会影响卫月样式编辑器保存/切换主题，也不会误改已排除窗口的透明度。");
+
+                if (settings.OverrideThemeOpacity)
+                {
+                    ImGui.Indent();
+                    ImGui.SetNextItemWidth(220f * scale);
+                    var winAlpha = settings.WindowBgMaxAlpha;
+                    if (ImGui.SliderFloat("普通窗口背景上限", ref winAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                    {
+                        settings.WindowBgMaxAlpha = winAlpha;
+                        Plugin.Config.Save();
+                    }
+
+                    ImGui.SetNextItemWidth(220f * scale);
+                    var popupAlpha = settings.PopupBgMaxAlpha;
+                    if (ImGui.SliderFloat("弹窗/菜单背景上限", ref popupAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                    {
+                        settings.PopupBgMaxAlpha = popupAlpha;
+                        Plugin.Config.Save();
+                    }
+
+                    ImGui.SetNextItemWidth(220f * scale);
+                    var titleAlpha = settings.TitleBgMaxAlpha;
+                    if (ImGui.SliderFloat("标题栏背景上限", ref titleAlpha, WindowBlurPolicy.MinThemeAlpha, WindowBlurPolicy.MaxThemeAlpha, "%.2f"))
+                    {
+                        settings.TitleBgMaxAlpha = titleAlpha;
+                        Plugin.Config.Save();
+                    }
+                    ImGui.Unindent();
+                }
+
+                var suppressNative = settings.SuppressDalamudNativeBlur;
+                if (ImGui.Checkbox("接管并关闭卫月原生单窗口 Kawase 模糊（防止重糊与多 Pass 掉帧）", ref suppressNative))
+                {
+                    settings.SuppressDalamudNativeBlur = suppressNative;
+                    Plugin.Config.Save();
+                }
+                Plugin.DrawHelp("仅在自定义模糊贴图成功注入该窗口时才会屏蔽卫月原生模糊，切换降采样或重建纹理时平滑衔接。");
+            }
+        }
+
+        using (var scopeCard = PluginUi.BeginFeatureCard(
+            "ui.window_blur_scope",
+            "作用范围与排除名单",
+            "按窗口类型控制模糊并管理自定义排除规则",
+            badgeText: settings.ExcludedWindows.Count > 0 ? $"已排除 {settings.ExcludedWindows.Count}" : null,
+            badgeTone: StatusTone.Info))
+        {
+            if (scopeCard.IsOpen)
+            {
+                var blurNormal = settings.BlurNormalWindows;
+                if (ImGui.Checkbox("普通窗口（含卫月本体、WindowSystem 与裸 ImGui.Begin 插件）", ref blurNormal))
+                {
+                    settings.BlurNormalWindows = blurNormal;
+                    Plugin.Config.Save();
+                }
+
+                var blurPopups = settings.BlurPopupsAndMenus;
+                if (ImGui.Checkbox("弹窗、下拉框、右键菜单、二级菜单与模态对话框", ref blurPopups))
+                {
+                    settings.BlurPopupsAndMenus = blurPopups;
+                    Plugin.Config.Save();
+                }
+
+                var blurTooltips = settings.BlurTooltips;
+                if (ImGui.Checkbox("鼠标悬停提示框（Tooltip）", ref blurTooltips))
+                {
+                    settings.BlurTooltips = blurTooltips;
+                    Plugin.Config.Save();
+                }
+
+                var skipBuiltIn = settings.SkipBuiltInGlassPlugins;
+                if (ImGui.Checkbox("自动跳过自带玻璃/模糊效果的插件（如 AE4、MissFisher）", ref skipBuiltIn))
+                {
+                    settings.SkipBuiltInGlassPlugins = skipBuiltIn;
+                    Plugin.Config.Save();
+                }
+
+                PluginUi.DrawSectionHeader("手动排除名单");
+
+                ImGui.SetNextItemWidth(260f * scale);
+                ImGui.InputTextWithHint("##WindowBlurExcludeInput", "输入窗口名、###稳定ID 或 前缀*", ref customExcludeInput, 128);
+                ImGui.SameLine();
+                if (ImGui.Button("添加排除"))
+                {
+                    AddExclusionPattern(customExcludeInput);
+                    customExcludeInput = string.Empty;
+                }
+
+                if (settings.ExcludedWindows.Count > 0)
+                {
+                    ImGui.Spacing();
+                    for (var i = 0; i < settings.ExcludedWindows.Count; i++)
+                    {
+                        var pattern = settings.ExcludedWindows[i];
+                        ImGui.PushID(i);
+                        if (ImGui.SmallButton("移除"))
+                        {
+                            settings.ExcludedWindows.RemoveAt(i);
+                            Plugin.Config.Save();
+                            ImGui.PopID();
+                            break;
+                        }
+                        ImGui.SameLine();
+                        ImGui.TextUnformatted(pattern);
+                        ImGui.PopID();
+                    }
+                }
+                else
+                {
+                    Plugin.DrawDisabledWrapped("当前没有手动添加的排除窗口。");
+                }
+            }
+        }
+
+        using var inspectorCard = PluginUi.BeginFeatureCard(
+            "ui.window_blur_inspector",
+            "实时窗口检测与快捷排除",
+            "展开后实时查看主视口内 ImGui 窗口模糊状态",
+            badgeText: inspectorExpanded && settings.Enabled ? $"{inspectedWindows.Count} 窗口" : null,
+            badgeTone: StatusTone.Info);
+        inspectorExpanded = inspectorCard.IsOpen;
         if (inspectorExpanded)
             DrawLiveWindowInspector();
     }
@@ -364,9 +399,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
     {
         if (renderer.IsFaulted)
         {
-            Plugin.DrawColoredWrapped(
-                new Vector4(1f, 0.42f, 0.42f, 1f),
-                $"渲染器异常：{renderer.LastError}");
+            PluginUi.DrawStatusBanner(StatusTone.Danger, $"渲染器异常：{renderer.LastError}");
             if (ImGui.Button("重试初始化模糊渲染器"))
                 renderer.ResetFault();
             return;
@@ -374,15 +407,13 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
 
         if (!settings.Enabled)
         {
-            Plugin.DrawDisabledWrapped("状态：未启用（零 GPU 与显存开销）。");
+            PluginUi.DrawStatusBanner(StatusTone.Neutral, "状态：未启用（零 GPU 与显存开销）。");
             return;
         }
 
         if (!hookInstalled)
         {
-            Plugin.DrawColoredWrapped(
-                new Vector4(1f, 0.72f, 0.32f, 1f),
-                "ImGui 上下文钩子正在等待渲染线程就绪……");
+            PluginUi.DrawStatusBanner(StatusTone.Warning, "ImGui 上下文钩子正在等待渲染线程就绪……");
             return;
         }
 
@@ -392,35 +423,36 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         if (lastFrameSuppressedNativeCount > 0)
             status += $" · 已接管 {lastFrameSuppressedNativeCount} 个卫月原生模糊窗口";
 
-        Plugin.DrawColoredWrapped(new Vector4(0.55f, 0.90f, 0.65f, 1f), status);
+        PluginUi.DrawStatusBanner(StatusTone.Success, status);
     }
 
     private static void DrawPresetRow(WindowBlurSettings settings)
     {
-        ImGui.TextUnformatted("快捷预设：");
-        ImGui.SameLine();
-        if (ImGui.SmallButton("MissFisher 经典磨砂"))
+        var scale = PluginUi.Scale;
+        var rightBound = ImGui.GetCursorScreenPos().X + MathF.Max(160f * scale, ImGui.GetContentRegionAvail().X);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(PluginUi.SecondaryTextColor, "快捷预设");
+
+        var presets = new (string Label, WindowBlurPreset Preset)[]
         {
-            WindowBlurPolicy.ApplyPreset(settings, WindowBlurPreset.MissFisherFrosted);
-            Plugin.Config.Save();
-        }
-        ImGui.SameLine();
-        if (ImGui.SmallButton("轻盈通透玻璃"))
+            ("MissFisher 经典磨砂", WindowBlurPreset.MissFisherFrosted),
+            ("轻盈通透玻璃", WindowBlurPreset.ClearGlass),
+            ("深色高对比护眼", WindowBlurPreset.DeepDarkReadable),
+            ("仅模糊不改主题透明", WindowBlurPreset.FollowThemeOpacity),
+        };
+
+        for (var i = 0; i < presets.Length; i++)
         {
-            WindowBlurPolicy.ApplyPreset(settings, WindowBlurPreset.ClearGlass);
-            Plugin.Config.Save();
-        }
-        ImGui.SameLine();
-        if (ImGui.SmallButton("深色高对比护眼"))
-        {
-            WindowBlurPolicy.ApplyPreset(settings, WindowBlurPreset.DeepDarkReadable);
-            Plugin.Config.Save();
-        }
-        ImGui.SameLine();
-        if (ImGui.SmallButton("仅模糊不改主题透明"))
-        {
-            WindowBlurPolicy.ApplyPreset(settings, WindowBlurPreset.FollowThemeOpacity);
-            Plugin.Config.Save();
+            var (label, preset) = presets[i];
+            var btnW = ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2f + 4f * scale;
+            ImGui.SameLine(0f, 6f * scale);
+            if (ImGui.GetCursorScreenPos().X + btnW > rightBound && i > 0)
+                ImGui.NewLine();
+            if (ImGui.SmallButton(label))
+            {
+                WindowBlurPolicy.ApplyPreset(settings, preset);
+                Plugin.Config.Save();
+            }
         }
     }
 
@@ -438,10 +470,12 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
             return;
         }
 
+        var scale = PluginUi.Scale;
         if (!ImGui.BeginTable(
                 "###WindowBlurInspectorTable",
                 4,
-                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+                ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp,
+                new Vector2(-PluginUi.CurrentRightInset, 0f)))
         {
             return;
         }
@@ -449,9 +483,9 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
         try
         {
             ImGui.TableSetupColumn("窗口名称", ImGuiTableColumnFlags.WidthStretch, 2.4f);
-            ImGui.TableSetupColumn("类型", ImGuiTableColumnFlags.WidthFixed, 72f);
+            ImGui.TableSetupColumn("类型", ImGuiTableColumnFlags.WidthFixed, 72f * scale);
             ImGui.TableSetupColumn("状态", ImGuiTableColumnFlags.WidthStretch, 1.3f);
-            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 84f);
+            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 84f * scale);
             ImGui.TableHeadersRow();
 
             for (var i = 0; i < inspectedWindows.Count; i++)
@@ -474,10 +508,7 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                 });
 
                 ImGui.TableNextColumn();
-                if (item.Blurred)
-                    ImGui.TextColored(new Vector4(0.55f, 0.90f, 0.65f, 1f), item.StatusText);
-                else
-                    ImGui.TextColored(new Vector4(0.72f, 0.72f, 0.76f, 1f), item.StatusText);
+                ImGui.TextColored(item.Blurred ? PluginUi.SuccessColor : PluginUi.SecondaryTextColor, item.StatusText);
 
                 ImGui.TableNextColumn();
                 switch (item.ExclusionMatch.Kind)

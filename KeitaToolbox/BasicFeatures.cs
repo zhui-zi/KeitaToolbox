@@ -480,7 +480,12 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawAnnouncementSettings()
     {
-        if (!ImGui.CollapsingHeader("副本结束后发送招募信息"))
+        using var card = PluginUi.BeginFeatureCard(
+            "duty.announcement",
+            "通关招募回显",
+            "副本结束后通过 /echo 回显招募信息",
+            enabled: Plugin.Config.Features.AnnounceRecruitmentOnClear);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -493,7 +498,15 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawBmraiSettings()
     {
-        if (!ImGui.CollapsingHeader("BossMod Reborn"))
+        var anyEnabled = Plugin.Config.Features.AutoBmraiMaxDistance ||
+                         Plugin.Config.Bmrai.CleanupBocchiAiOnCrescentExit;
+        using var card = PluginUi.BeginFeatureCard(
+            "int.bmrai",
+            "BossMod Reborn 联动",
+            "职业距离调整与离岛清理 BOCCHI AI",
+            enabled: anyEnabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -512,6 +525,8 @@ internal sealed unsafe class BasicFeatures : IDisposable
                 lastJobId = 0;
             });
 
+        var scale = PluginUi.Scale;
+        ImGui.SetNextItemWidth(160f * scale);
         var melee = Plugin.Config.Bmrai.MeleeDistance;
         if (ImGui.InputFloat("防护 / 近战距离", ref melee, 0.1f, 1f, "%.1f"))
         {
@@ -520,6 +535,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
             lastJobId = 0;
         }
 
+        ImGui.SetNextItemWidth(160f * scale);
         var ranged = Plugin.Config.Bmrai.RangedDistance;
         if (ImGui.InputFloat("治疗 / 远程距离", ref ranged, 0.1f, 1f, "%.1f"))
         {
@@ -528,6 +544,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
             lastJobId = 0;
         }
 
+        ImGui.SetNextItemWidth(280f * scale);
         var format = Plugin.Config.Bmrai.CommandFormat;
         if (ImGui.InputText("命令格式", ref format, 256))
         {
@@ -713,7 +730,13 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawImeSettings()
     {
-        if (!ImGui.CollapsingHeader("中文输入法残留清理"))
+        using var card = PluginUi.BeginFeatureCard(
+            "sys.ime",
+            "中文输入法残留清理",
+            "非输入状态自动清理组字残留",
+            enabled: Plugin.Config.Features.ImeGarbageFix,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -726,7 +749,16 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawCommenceSettings()
     {
-        if (!ImGui.CollapsingHeader("自动开始任务"))
+        var count = Plugin.Config.Duty.CommenceWhitelist.Count;
+        using var card = PluginUi.BeginFeatureCard(
+            "duty.commence",
+            "自动开始任务",
+            "按白名单自动确认匹配进入副本",
+            enabled: Plugin.Config.Features.AutoCommenceDuty,
+            badgeText: Plugin.Config.Features.AutoCommenceDuty && count > 0 ? $"已启用 · {count} 项" : null,
+            badgeTone: Plugin.Config.Features.AutoCommenceDuty ? StatusTone.Success : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -742,7 +774,15 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawPartyFinderSettings()
     {
-        if (!ImGui.CollapsingHeader("招募板任务过滤"))
+        var keywordCount = Plugin.Config.PartyFinder.BlockedKeywords.Count;
+        using var card = PluginUi.BeginFeatureCard(
+            "party.pf_filter",
+            "招募板任务过滤",
+            "按关键词隐藏不需要的招募条目",
+            enabled: Plugin.Config.Features.PartyFinderDutyFilter,
+            badgeText: Plugin.Config.Features.PartyFinderDutyFilter && keywordCount > 0 ? $"已启用 · {keywordCount} 词" : null,
+            badgeTone: Plugin.Config.Features.PartyFinderDutyFilter ? StatusTone.Success : StatusTone.Neutral);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -750,8 +790,8 @@ internal sealed unsafe class BasicFeatures : IDisposable
             Plugin.Config.Features.PartyFinderDutyFilter,
             value => Plugin.Config.Features.PartyFinderDutyFilter = value);
 
-        ImGui.SetNextItemWidth(260);
-        ImGui.InputText("关键词", ref partyFinderInput, 128);
+        ImGui.SetNextItemWidth(260f * PluginUi.Scale);
+        ImGui.InputTextWithHint("##PfBlockedKeyword", "输入需要屏蔽的关键词…", ref partyFinderInput, 128);
         ImGui.SameLine();
         if (ImGui.Button("添加") && !string.IsNullOrWhiteSpace(partyFinderInput))
         {
@@ -785,7 +825,16 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
     public void DrawPluginSwitcherSettings()
     {
-        if (!ImGui.CollapsingHeader("PvP 与地图插件切换"))
+        var ruleCount = Plugin.Config.PluginSwitcher.MapRules.Count;
+        using var card = PluginUi.BeginFeatureCard(
+            "int.plugin_switcher",
+            "PvP 与地图插件切换",
+            "按区域自动启停指定插件",
+            enabled: Plugin.Config.Features.PvpPluginSwitcher,
+            badgeText: Plugin.Config.Features.PvpPluginSwitcher && ruleCount > 0 ? $"已启用 · {ruleCount} 规则" : null,
+            badgeTone: Plugin.Config.Features.PvpPluginSwitcher ? StatusTone.Success : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -793,6 +842,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
             Plugin.Config.Features.PvpPluginSwitcher,
             value => Plugin.Config.Features.PvpPluginSwitcher = value);
 
+        PluginUi.DrawSectionHeader("PvP 区域规则");
         var pvpRule = GetPvpRule();
         DrawPluginSelector(
             "PvpDisablePlugins",
@@ -807,7 +857,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
             value => Plugin.Config.PluginSwitcher.EnableInPvp = value,
             ref pvpEnablePluginSearch);
 
-        ImGui.Separator();
+        PluginUi.DrawSectionHeader($"自定义地图规则（{ruleCount}）");
         for (var index = 0; index < Plugin.Config.PluginSwitcher.MapRules.Count; index++)
         {
             var rule = Plugin.Config.PluginSwitcher.MapRules[index];
@@ -829,6 +879,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
                 break;
             }
 
+            ImGui.SameLine();
             if (ImGui.SmallButton($"添加当前地图（{Plugin.ClientState.TerritoryType}）"))
             {
                 var ids = ParseList(rule.Territories);
@@ -880,16 +931,17 @@ internal sealed unsafe class BasicFeatures : IDisposable
         Action<string> setter,
         ref string search)
     {
+        var scale = PluginUi.Scale;
         var selected = ParseList(value);
         if (!ImGui.BeginCombo($"{label}##{id}", $"已选择 {selected.Count} 项"))
             return;
 
-        ImGui.SetNextItemWidth(320);
-        ImGui.InputText($"搜索插件##{id}", ref search, 128);
+        ImGui.SetNextItemWidth(320f * scale);
+        ImGui.InputTextWithHint($"##SearchPlugin{id}", "搜索插件名称或内部 ID…", ref search, 128);
 
         if (ImGui.BeginChild(
                 $"PluginSelector##{id}",
-                new System.Numerics.Vector2(0, 160),
+                new System.Numerics.Vector2(0, 170f * scale),
                 true))
         {
             var normalizedSearch = search.Trim();
@@ -934,7 +986,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
         if (ImGui.TreeNode($"手动编辑内部名称##{id}"))
         {
-            ImGui.SetNextItemWidth(420);
+            ImGui.SetNextItemWidth(400f * scale);
             var buffer = value;
             if (ImGui.InputText($"英文逗号分隔##{id}", ref buffer, 2048))
             {
@@ -953,6 +1005,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
         Action<string> setter,
         ref string search)
     {
+        var scale = PluginUi.Scale;
         var selected = ParseList(value)
             .Where(item => uint.TryParse(item, out _))
             .Select(uint.Parse)
@@ -960,15 +1013,15 @@ internal sealed unsafe class BasicFeatures : IDisposable
         if (!ImGui.BeginCombo($"{label}##{id}", $"已选择 {selected.Count} 项"))
             return;
 
-        ImGui.SetNextItemWidth(320);
-        ImGui.InputText($"搜索地图##{id}", ref search, 128);
+        ImGui.SetNextItemWidth(320f * scale);
+        ImGui.InputTextWithHint($"##SearchTerritory{id}", "搜索地图名称或 ID…", ref search, 128);
 
         var sheet = Plugin.Data.GetExcelSheet<TerritoryType>();
         if (sheet != null)
         {
             if (ImGui.BeginChild(
                     $"TerritorySelector##{id}",
-                    new System.Numerics.Vector2(480, 260),
+                    new System.Numerics.Vector2(440f * scale, 240f * scale),
                     true))
             {
                 var normalizedSearch = search.Trim();
@@ -1000,7 +1053,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
         if (ImGui.TreeNode($"手动编辑地图 ID##{id}"))
         {
-            ImGui.SetNextItemWidth(420);
+            ImGui.SetNextItemWidth(400f * scale);
             var buffer = value;
             if (ImGui.InputText($"英文逗号分隔##{id}", ref buffer, 2048))
             {
@@ -1018,13 +1071,12 @@ internal sealed unsafe class BasicFeatures : IDisposable
         ref string search,
         HashSet<uint> selected)
     {
-        ImGui.SetNextItemWidth(320);
-        ImGui.InputText($"搜索##{id}", ref search, 128);
-        ImGui.SameLine();
-        Plugin.DrawDisabledWrapped($"已选择 {selected.Count} 项");
+        var scale = PluginUi.Scale;
+        ImGui.SetNextItemWidth(260f * scale);
+        ImGui.InputTextWithHint($"##SearchDuty{id}", "搜索任务名称、分类或 ID…", ref search, 128);
         ImGui.SameLine();
         var selectedOnly = dutySelectedOnly.GetValueOrDefault(id);
-        if (ImGui.Checkbox($"仅显示已选##{id}", ref selectedOnly))
+        if (ImGui.Checkbox($"仅显示已选（{selected.Count}）##{id}", ref selectedOnly))
             dutySelectedOnly[id] = selectedOnly;
 
         var sheet = Plugin.Data.GetExcelSheet<ContentFinderCondition>();
@@ -1033,7 +1085,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
 
         if (ImGui.BeginChild(
                 id,
-                new System.Numerics.Vector2(0, 280),
+                new System.Numerics.Vector2(-PluginUi.CurrentRightInset, 230f * scale),
                 true))
         {
             var normalizedSearch = search.Trim();

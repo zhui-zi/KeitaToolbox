@@ -122,14 +122,25 @@ internal sealed unsafe partial class AdvancedToolsFeature
         SpeedRuleSettings rule,
         string id)
     {
-        ImGui.TextUnformatted(label);
+        var scale = PluginUi.Scale;
+        PluginUi.DrawSectionHeader(label);
         var changed = false;
         var inCombat = rule.InCombat;
         var withPlayers = rule.WithPlayers;
         var normal = rule.Normal;
-        changed |= DrawSpeedMultiplier("战斗中", $"##SpeedCombat{id}", ref inCombat);
-        changed |= DrawSpeedMultiplier("周围有玩家", $"##SpeedPlayers{id}", ref withPlayers);
-        changed |= DrawSpeedMultiplier("默认", $"##SpeedNormal{id}", ref normal);
+        if (ImGui.BeginTable($"###SpeedRule_{id}", 3, ImGuiTableFlags.SizingStretchSame, new System.Numerics.Vector2(-PluginUi.CurrentRightInset, 0f)))
+        {
+            try
+            {
+                changed |= DrawSpeedMultiplierCell("战斗中", $"##SpeedCombat{id}", ref inCombat, scale);
+                changed |= DrawSpeedMultiplierCell("周围有玩家", $"##SpeedPlayers{id}", ref withPlayers, scale);
+                changed |= DrawSpeedMultiplierCell("默认", $"##SpeedNormal{id}", ref normal, scale);
+            }
+            finally
+            {
+                ImGui.EndTable();
+            }
+        }
         if (changed)
         {
             rule.InCombat = inCombat;
@@ -139,11 +150,11 @@ internal sealed unsafe partial class AdvancedToolsFeature
         }
     }
 
-    private static bool DrawSpeedMultiplier(string label, string id, ref float value)
+    private static bool DrawSpeedMultiplierCell(string label, string id, ref float value, float scale)
     {
-        ImGui.TextUnformatted(label);
-        ImGui.SameLine(100f);
-        ImGui.SetNextItemWidth(120f);
+        ImGui.TableNextColumn();
+        ImGui.TextColored(PluginUi.SecondaryTextColor, label);
+        ImGui.SetNextItemWidth(MathF.Min(130f * scale, ImGui.GetContentRegionAvail().X));
         if (!ImGui.DragFloat(id, ref value, 0.01f, -1f, 10f, "%.2f×"))
             return false;
 
@@ -153,10 +164,19 @@ internal sealed unsafe partial class AdvancedToolsFeature
 
     private void DrawPartyBuffSettings()
     {
-        if (!ImGui.CollapsingHeader("团辅管理"))
+        var settings = Plugin.Config.Advanced;
+        var anyEnabled = settings.RemoveOtherPlayerBuffs || settings.DetectPartyBuffs;
+        using var card = PluginUi.BeginFeatureCard(
+            "combat.party_buffs",
+            "团辅管理",
+            "自动移除指定团辅或检测队友提前点掉团辅",
+            enabled: anyEnabled,
+            badgeText: anyEnabled ? $"已启用 · 已选 {settings.SelectedStatusOffBuffs.Count} 项" : "未启用",
+            badgeTone: anyEnabled ? StatusTone.Success : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
-        var settings = Plugin.Config.Advanced;
         DrawToggle(
             "自动移除团辅",
             settings.RemoveOtherPlayerBuffs,
@@ -169,13 +189,13 @@ internal sealed unsafe partial class AdvancedToolsFeature
 
         if (settings.DetectPartyBuffs)
         {
-            Plugin.DrawColoredWrapped(
-                new System.Numerics.Vector4(0.35f, 0.85f, 1f, 1f),
+            PluginUi.DrawStatusBanner(
+                StatusTone.Info,
                 $"正在跟踪 {trackedPartyBuffs.Count} 个队友团辅状态。");
         }
 
         var message = settings.PartyBuffRemovedMessage;
-        ImGui.SetNextItemWidth(-1f);
+        ImGui.SetNextItemWidth(MathF.Max(180f * PluginUi.Scale, ImGui.GetContentRegionAvail().X - PluginUi.CurrentRightInset - 190f * PluginUi.Scale));
         if (ImGui.InputText("队友提前移除时的小队文案", ref message, 256))
         {
             settings.PartyBuffRemovedMessage = message;
@@ -183,21 +203,32 @@ internal sealed unsafe partial class AdvancedToolsFeature
         }
         Plugin.DrawHelp("可用占位符：{姓名}、{团辅名}");
 
-        for (var i = 0; i < RemovablePartyBuffNames.Length; i++)
+        PluginUi.DrawSectionHeader("团辅筛选列表");
+        var avail = ImGui.GetContentRegionAvail().X - PluginUi.CurrentRightInset;
+        var columns = avail >= 560f * PluginUi.Scale ? 3 : avail >= 320f * PluginUi.Scale ? 2 : 1;
+        if (ImGui.BeginTable("###PartyBuffGrid", columns, ImGuiTableFlags.SizingStretchSame, new System.Numerics.Vector2(-PluginUi.CurrentRightInset, 0f)))
         {
-            var name = RemovablePartyBuffNames[i];
-            var selected = settings.SelectedStatusOffBuffs.Contains(name);
-            if (ImGui.Checkbox($"{name}##PartyBuff{i}", ref selected))
+            try
             {
-                if (selected)
-                    settings.SelectedStatusOffBuffs.Add(name);
-                else
-                    settings.SelectedStatusOffBuffs.Remove(name);
-                Plugin.Config.Save();
+                for (var i = 0; i < RemovablePartyBuffNames.Length; i++)
+                {
+                    ImGui.TableNextColumn();
+                    var name = RemovablePartyBuffNames[i];
+                    var selected = settings.SelectedStatusOffBuffs.Contains(name);
+                    if (ImGui.Checkbox($"{name}##PartyBuff{i}", ref selected))
+                    {
+                        if (selected)
+                            settings.SelectedStatusOffBuffs.Add(name);
+                        else
+                            settings.SelectedStatusOffBuffs.Remove(name);
+                        Plugin.Config.Save();
+                    }
+                }
             }
-
-            if (i % 2 == 0 && i + 1 < RemovablePartyBuffNames.Length)
-                ImGui.SameLine(250f);
+            finally
+            {
+                ImGui.EndTable();
+            }
         }
 
         if (removedPartyBuffsThisScan > 0)

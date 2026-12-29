@@ -874,13 +874,7 @@ internal sealed partial class OccultPotFeature : IDisposable
         }
     }
 
-    private static void ConfigSection(string title)
-    {
-        ImGui.Spacing();
-        ImGui.TextColored(Plugin.GetThemeAccentColor(), title);
-        ImGui.Separator();
-        ImGui.Spacing();
-    }
+    private static void ConfigSection(string title) => PluginUi.DrawSectionHeader(title);
 
     private DangerZoneHandlingMode DangerZoneHandling =>
         config.AutoDigDiscardDanger     ? DangerZoneHandlingMode.Skip :

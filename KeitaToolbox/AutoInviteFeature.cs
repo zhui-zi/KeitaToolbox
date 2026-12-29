@@ -233,7 +233,17 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("自动邀请入队"))
+        var enabled = Plugin.Config.Features.AutoInviteToParty;
+        var running = enabled && Plugin.Config.AutoInvite.RuntimeEnabled;
+        using var card = PluginUi.BeginFeatureCard(
+            "party.auto_invite",
+            "自动邀请入队",
+            "监听聊天频道关键词并自动发送组队邀请",
+            enabled: enabled,
+            badgeText: !enabled ? "未启用" : running ? "运行中" : "已暂停",
+            badgeTone: !enabled ? StatusTone.Neutral : running ? StatusTone.Success : StatusTone.Warning,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -249,6 +259,7 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
         }
         Plugin.DrawCommandHelp("/ktb autoinvite on|off|toggle");
 
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         var pattern = Plugin.Config.AutoInvite.TextPattern;
         if (ImGui.InputText("消息匹配表达式", ref pattern, 256))
         {
@@ -263,6 +274,7 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
             Plugin.Config.Save();
         }
 
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         var delay = Plugin.Config.AutoInvite.InviteDelayMs;
         if (ImGui.SliderInt("邀请延迟（毫秒）", ref delay, 0, 5000))
         {
@@ -277,14 +289,14 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
             Plugin.Config.Save();
         }
 
-        ImGui.TextUnformatted("监听频道");
+        PluginUi.DrawSectionHeader("监听频道");
         for (var index = 0; index < AvailableChannels.Length; index++)
         {
             var (type, label) = AvailableChannels[index];
-            var enabled = Plugin.Config.AutoInvite.ListenChannels.Contains(type);
-            if (ImGui.Checkbox($"{label}##InviteChannel{(int)type}", ref enabled))
+            var channelEnabled = Plugin.Config.AutoInvite.ListenChannels.Contains(type);
+            if (ImGui.Checkbox($"{label}##InviteChannel{(int)type}", ref channelEnabled))
             {
-                if (enabled)
+                if (channelEnabled)
                     Plugin.Config.AutoInvite.ListenChannels.Add(type);
                 else
                     Plugin.Config.AutoInvite.ListenChannels.Remove(type);

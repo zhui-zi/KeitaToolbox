@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
 
 namespace KeitaToolbox;
 
@@ -81,17 +82,18 @@ public sealed partial class Plugin
         }
     }
 
-    private bool DrawFloatingButtonIcon(Vector2 size)
+    internal bool TryGetPluginIcon(out IDalamudTextureWrap? texture)
     {
+        texture = null;
         try
         {
             floatingButtonIcon ??= TextureProvider.GetFromManifestResource(
                 typeof(Plugin).Assembly,
                 FloatingButtonIconResource);
-            if (floatingButtonIcon.TryGetWrap(out var texture, out var error))
+            if (floatingButtonIcon.TryGetWrap(out var wrap, out var error) && wrap != null)
             {
-                ImGui.Image(texture.Handle, size);
-                return ImGui.IsItemClicked(ImGuiMouseButton.Left);
+                texture = wrap;
+                return true;
             }
 
             if (error != null && !floatingButtonTextureErrorLogged)
@@ -107,6 +109,17 @@ public sealed partial class Plugin
                 floatingButtonTextureErrorLogged = true;
                 Log.Warning(ex, "Failed to initialize the floating button icon.");
             }
+        }
+
+        return false;
+    }
+
+    private bool DrawFloatingButtonIcon(Vector2 size)
+    {
+        if (TryGetPluginIcon(out var texture) && texture != null)
+        {
+            ImGui.Image(texture.Handle, size);
+            return ImGui.IsItemClicked(ImGuiMouseButton.Left);
         }
 
         return ImGui.Button("K##KeitaToolboxFloatingButtonFallback", size);

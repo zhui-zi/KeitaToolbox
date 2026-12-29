@@ -61,12 +61,17 @@ internal sealed unsafe class OutOnALimbFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader(
-                "自动游玩孤树无援",
-                ImGuiTreeNodeFlags.DefaultOpen))
-        {
+        var enabled = Plugin.Config.Features.AutoOutOnALimb;
+        using var card = PluginUi.BeginFeatureCard(
+            "gs.out_on_a_limb",
+            "自动游玩孤树无援",
+            "自动选择最高难度并持续重开",
+            enabled: enabled,
+            badgeText: running ? $"第 {currentRound + 1} 回合" : null,
+            badgeTone: running ? StatusTone.Info : null,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
-        }
 
         if (Plugin.DrawFeatureToggle(
                 "自动游玩孤树无援",

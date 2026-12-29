@@ -37,15 +37,19 @@ internal sealed partial class MachinistTriggerFeature
     internal void DrawSettings()
     {
         if (revealSettings)
-            ImGui.SetNextItemOpen(true, ImGuiCond.Always);
-        if (!ImGui.CollapsingHeader("机工士连招斩杀", ImGuiTreeNodeFlags.DefaultOpen))
-            return;
-
-        if (revealSettings)
         {
-            ImGui.SetScrollHereY(0f);
+            PluginUi.RequestCardReveal("pvp.machinist");
             revealSettings = false;
         }
+
+        using var card = PluginUi.BeginFeatureCard(
+            "pvp.machinist",
+            "机工士连招斩杀",
+            "自动计算连招与外部掉血预判斩杀",
+            enabled: Plugin.Config.MachinistTrigger.Enabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
+            return;
 
         ImGui.PushID("MachinistTrigger");
         try
@@ -57,13 +61,13 @@ internal sealed partial class MachinistTriggerFeature
             {
                 var reserved = finish.Marksman && finish.Eagle ? "魔弹射手和锐眼追击" :
                     finish.Marksman ? "魔弹射手" : "锐眼追击";
-                Plugin.DrawColoredWrapped(new Vector4(1, 0.75f, 0.35f, 1),
+                PluginUi.DrawStatusBanner(
+                    StatusTone.Warning,
                     $"对局中{reserved}由「职业斩杀」单独判断。关闭对应的单技能开关后，机工连招才会使用该技能。");
             }
-            ImGui.Separator();
-            ImGui.TextUnformatted("允许自动使用的技能");
-            var columns = ImGui.GetContentRegionAvail().X >= ImGui.GetFontSize() * 30 ? 3 : 2;
-            if (ImGui.BeginTable("Skills", columns, ImGuiTableFlags.SizingStretchSame))
+            PluginUi.DrawSectionHeader("允许自动使用的技能");
+            var columns = ImGui.GetContentRegionAvail().X - PluginUi.CurrentRightInset >= ImGui.GetFontSize() * 30 ? 3 : 2;
+            if (ImGui.BeginTable("Skills", columns, ImGuiTableFlags.SizingStretchSame, new Vector2(-PluginUi.CurrentRightInset, 0f)))
             {
                 try
                 {

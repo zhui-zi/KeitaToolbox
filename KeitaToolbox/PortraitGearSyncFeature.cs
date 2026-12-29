@@ -656,7 +656,21 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("肖像与装备套装同步"))
+        var enabled = Plugin.Config.Features.PortraitGearSync;
+        var presetLabel = GetSyncPreset() switch
+        {
+            PortraitSyncPreset.Full => "全面同步",
+            PortraitSyncPreset.CurrentGearset => "当前套装",
+            _ => "自定义",
+        };
+        using var card = PluginUi.BeginFeatureCard(
+            "char.portrait_sync",
+            "肖像与装备套装同步",
+            "自动同步即时肖像、投影模板与共用装备套装",
+            enabled: enabled,
+            badgeText: enabled ? $"已启用 · {presetLabel}" : "未启用",
+            badgeTone: enabled ? StatusTone.Success : StatusTone.Neutral);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -720,6 +734,7 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
             _ => "自定义",
         };
 
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         if (ImGui.BeginCombo("同步方案", preview))
         {
             if (ImGui.Selectable("全面同步", preset == PortraitSyncPreset.Full))

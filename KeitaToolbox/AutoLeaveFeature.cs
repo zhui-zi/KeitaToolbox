@@ -113,7 +113,17 @@ internal sealed unsafe class AutoLeaveFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("自动退出任务"))
+        var totalWhitelisted = Plugin.Config.Duty.LeaveWhitelist.Count +
+                               Plugin.Config.Duty.ImmediateLeaveWhitelist.Count;
+        var enabled = Plugin.Config.Features.AutoLeaveDuty;
+        using var card = PluginUi.BeginFeatureCard(
+            "duty.auto_leave",
+            "自动退出任务",
+            "通关后按延迟或白名单自动退本",
+            enabled: enabled,
+            badgeText: enabled && totalWhitelisted > 0 ? $"已启用 · {totalWhitelisted} 项" : null,
+            badgeTone: enabled ? StatusTone.Success : StatusTone.Neutral);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -126,6 +136,7 @@ internal sealed unsafe class AutoLeaveFeature : IDisposable
                     Plugin.Scheduler.Cancel(ScheduleGroup);
             });
 
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
         var delay = Plugin.Config.Duty.LeaveDelayMs;
         if (ImGui.InputInt("退出延迟（毫秒）", ref delay))
         {
@@ -154,18 +165,24 @@ internal sealed unsafe class AutoLeaveFeature : IDisposable
             Plugin.Config.Save();
         }
 
-        ImGui.TextUnformatted("普通退出白名单");
-        BasicFeatures.DrawDutySelector(
-            "NormalLeaveDutySelector",
-            "已勾选的任务会在延迟结束后退出；未启用强制退出时还会等待脱战。",
-            ref leaveSearch,
-            Plugin.Config.Duty.LeaveWhitelist);
+        if (ImGui.TreeNode($"普通退出白名单（已选 {Plugin.Config.Duty.LeaveWhitelist.Count} 项）###NormalLeaveList"))
+        {
+            BasicFeatures.DrawDutySelector(
+                "NormalLeaveDutySelector",
+                "已勾选的任务会在延迟结束后退出；未启用强制退出时还会等待脱战。",
+                ref leaveSearch,
+                Plugin.Config.Duty.LeaveWhitelist);
+            ImGui.TreePop();
+        }
 
-        ImGui.TextUnformatted("立即退出白名单");
-        BasicFeatures.DrawDutySelector(
-            "ImmediateLeaveDutySelector",
-            "已勾选的任务完成后会立即使用非活动状态退出方式。",
-            ref immediateLeaveSearch,
-            Plugin.Config.Duty.ImmediateLeaveWhitelist);
+        if (ImGui.TreeNode($"立即退出白名单（已选 {Plugin.Config.Duty.ImmediateLeaveWhitelist.Count} 项）###ImmediateLeaveList"))
+        {
+            BasicFeatures.DrawDutySelector(
+                "ImmediateLeaveDutySelector",
+                "已勾选的任务完成后会立即使用非活动状态退出方式。",
+                ref immediateLeaveSearch,
+                Plugin.Config.Duty.ImmediateLeaveWhitelist);
+            ImGui.TreePop();
+        }
     }
 }

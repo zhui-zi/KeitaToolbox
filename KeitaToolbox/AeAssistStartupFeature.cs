@@ -69,10 +69,25 @@ internal sealed class AeAssistStartupFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("AEAssist 启动自动化"))
+        var enabled = Plugin.Config.AeAssistStartup.Enabled;
+        var badgeTone = state switch
+        {
+            StartupState.Completed => StatusTone.Success,
+            StartupState.Failed => StatusTone.Danger,
+            StartupState.Disabled => StatusTone.Neutral,
+            _ => StatusTone.Info,
+        };
+        using var card = PluginUi.BeginFeatureCard(
+            "int.aeassist",
+            "AEAssist 启动自动化",
+            "自动加载并验证 AEAssist V3 / AEAssist4",
+            enabled: enabled,
+            badgeText: enabled ? status : "未启用",
+            badgeTone: enabled ? badgeTone : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
-        var enabled = Plugin.Config.AeAssistStartup.Enabled;
         if (ImGui.Checkbox("游戏启动后自动加载 AEAssist", ref enabled))
         {
             Plugin.Config.AeAssistStartup.Enabled = enabled;
@@ -87,7 +102,7 @@ internal sealed class AeAssistStartupFeature : IDisposable
             Plugin.Config.Save();
         }
 
-        Plugin.DrawWrapped($"当前状态：{status}");
+        PluginUi.DrawStatusBanner(badgeTone, $"当前状态：{status}");
         if (ImGui.Button("立即重试"))
             Restart();
 

@@ -113,7 +113,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
     {
         if (!Plugin.Config.FloatingDock.Enabled)
         {
-            Plugin.Chat.PrintError("[Keita 工具箱] 请先在「系统与关于 → 界面与系统」中启用悬浮窗收纳。");
+            Plugin.Chat.PrintError("[Keita 工具箱] 请先在「界面与外观 → 悬浮窗与入口」中启用悬浮窗收纳。");
             return;
         }
 
@@ -139,6 +139,18 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
     public void DrawSettings()
     {
         var settings = Plugin.Config.FloatingDock;
+        var enabledCount = settings.Entries.Count(entry => entry.Enabled);
+        using var card = PluginUi.BeginFeatureCard(
+            "ui.floating_dock",
+            "悬浮窗收纳（基本情报栏）",
+            "将各插件悬浮图标统一收纳到基本情报栏托盘",
+            enabled: settings.Enabled,
+            badgeText: settings.Enabled ? $"已启用 · {enabledCount} 项" : "未启用",
+            badgeTone: settings.Enabled ? StatusTone.Success : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
+            return;
+
         if (Plugin.DrawFeatureToggle(
                 "悬浮窗收纳（基本情报栏）",
                 settings.Enabled,
@@ -161,12 +173,12 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
 
         if (!IsHookActive)
         {
-            Plugin.DrawColoredWrapped(
-                new Vector4(1f, 0.42f, 0.35f, 1f),
+            PluginUi.DrawStatusBanner(
+                StatusTone.Danger,
                 "未能挂载 cimgui 窗口拦截钩子，悬浮窗收纳当前无法接管其他插件窗口。请检查 Dalamud 日志。");
         }
 
-        var scale = MathF.Max(1f, ImGuiHelpers.GlobalScale);
+        var scale = PluginUi.Scale;
         if (ImGui.Button(drawerOpen ? "收起托盘" : "展开托盘"))
         {
             if (!settings.Enabled)
@@ -192,7 +204,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
             RestoreAllTrackedWindows();
         }
 
-        ImGui.Spacing();
+        PluginUi.DrawSectionHeader("托盘外观与行为");
         ImGui.SetNextItemWidth(160f * scale);
         var barLabel = settings.BarLabel;
         if (ImGui.InputText("基本情报栏按钮文字", ref barLabel, 32))
@@ -248,14 +260,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
             InvalidateFrameLayout();
         }
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
         DrawConfiguredEntriesSection(scale);
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
         DrawScannerSection(scale);
     }
 
@@ -947,9 +952,7 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
     private void DrawConfiguredEntriesSection(float scale)
     {
         var entries = Plugin.Config.FloatingDock.Entries;
-        ImGui.TextUnformatted($"已收纳列表 ({entries.Count})");
-        Plugin.DrawDisabledWrapped("绿点表示该悬浮窗当前正在显示；取消勾选或移除后会立即恢复其原屏幕位置。");
-        ImGui.Spacing();
+        PluginUi.DrawSectionHeader($"已收纳列表（{entries.Count}）", "绿点表示该悬浮窗当前正在显示；取消勾选或移除后会立即恢复其原屏幕位置。");
 
         if (entries.Count == 0)
         {
@@ -1071,10 +1074,8 @@ internal sealed unsafe class FloatingDockFeature : IDisposable
 
     private void DrawScannerSection(float scale)
     {
-        ImGui.TextUnformatted("扫描当前活跃悬浮窗");
-        ImGui.SameLine();
+        PluginUi.DrawSectionHeader("扫描当前活跃悬浮窗", "支持直接扫描任意插件（如 OmniToolbox、DailyRoutines 等）当前显示在屏幕上的悬浮窗并一键收纳。");
         ImGui.Checkbox("显示全部顶层窗口", ref showAllTopLevelCandidates);
-        Plugin.DrawDisabledWrapped("支持直接扫描任意插件（如 OmniToolbox、DailyRoutines 等）当前显示在屏幕上的悬浮窗并一键收纳。");
         ImGui.Spacing();
 
         RefreshScannedCandidates();

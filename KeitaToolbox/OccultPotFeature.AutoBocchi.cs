@@ -12,6 +12,34 @@ namespace KeitaToolbox;
 
 internal sealed partial class OccultPotFeature
 {
+    internal bool AutoDigEnabled => config.EnableAutoDig;
+
+    internal int GetActiveFeatureCount()
+    {
+        var count = 0;
+        if (config.DisplayMode != PotDisplayMode.None)
+            count++;
+        if (config.EnableArchivist)
+            count++;
+        if (config.EnableAutoDig)
+            count++;
+        if (config.EnableCofferHunt)
+            count++;
+        if (config.EnableAutoRevive)
+            count++;
+        if (config.AutoAcceptRaise)
+            count++;
+        if (config.EnableAutoCurrencyExchange)
+            count++;
+        if (config.AutoSwitchToNinjaDuringPotFate)
+            count++;
+        if (config.KeepBmrAiDisabledDuringPotFate)
+            count++;
+        if (config.EnableAutoDiscardOnEntry || config.EnableBocchiIllegalOnEntry)
+            count++;
+        return count;
+    }
+
     private const string AutoBocchiScheduleGroup = "OccultAutoBocchiOnEntry";
     private const int AutoBocchiInitialDelayMs = 8_000;
     private const int AutoBocchiRetryDelayMs = 1_000;

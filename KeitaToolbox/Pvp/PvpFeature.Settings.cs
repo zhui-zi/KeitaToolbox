@@ -173,8 +173,8 @@ internal sealed unsafe partial class PvpFeature
             var activeGroup = selected == i;
             if (activeGroup)
             {
-                ImGui.PushStyleColor(ImGuiCol.Button, ImGui.GetStyle().Colors[(int)ImGuiCol.HeaderHovered]);
-                ImGui.PushStyleColor(ImGuiCol.Text, Vector4.One);
+                ImGui.PushStyleColor(ImGuiCol.Button, PluginUi.AccentColor with { W = PluginUi.IsLightTheme ? 0.22f : 0.30f });
+                ImGui.PushStyleColor(ImGuiCol.Text, PluginUi.IsLightTheme ? PluginUi.AccentColor : Vector4.One);
             }
             if (ImGui.Button(names[i], cell)) selected = i;
             if (activeGroup) ImGui.PopStyleColor(2);
@@ -206,22 +206,7 @@ internal sealed unsafe partial class PvpFeature
         };
     }
 
-    private void Section(string title)
-    {
-        var top = ImGui.GetCursorScreenPos();
-        var draw = ImGui.GetWindowDrawList();
-        var width = ImGui.GetContentRegionAvail().X;
-        var height = ImGui.GetTextLineHeight();
-        var text = top + new Vector2(10, 5) * scale;
-        var color = ImGui.GetColorU32(Accent);
-        draw.AddRectFilled(text - new Vector2(10 * scale, 0), text + new Vector2(-7 * scale, height), color, 2 * scale);
-        draw.AddText(text, color, title);
-        var end = text.X + ImGui.CalcTextSize(title).X + 12 * scale;
-        if (top.X + width > end)
-            draw.AddLine(new Vector2(end, text.Y + height / 2), new Vector2(top.X + width, text.Y + height / 2),
-                ImGui.GetColorU32(ImGuiCol.Separator));
-        ImGui.Dummy(new Vector2(0, height + 9 * scale));
-    }
+    private void Section(string title) => PluginUi.DrawSectionHeader(title);
 
     private static bool Fold(string name, bool show = false)
         => ImGui.CollapsingHeader(name, show ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);

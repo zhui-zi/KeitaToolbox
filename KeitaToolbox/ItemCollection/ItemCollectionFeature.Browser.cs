@@ -109,11 +109,26 @@ internal sealed partial class ItemCollectionFeature
 
     private static bool TabButton(string label, bool selected, float width)
     {
+        var accent = PluginUi.AccentColor;
+        var bg = selected
+            ? accent with { W = PluginUi.IsLightTheme ? 0.24f : 0.32f }
+            : PluginUi.PrimaryTextColor with { W = PluginUi.IsLightTheme ? 0.06f : 0.055f };
+        ImGui.PushStyleColor(ImGuiCol.Button, bg);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, accent with { W = 0.28f });
         if (selected)
-            ImGui.PushStyleColor(ImGuiCol.Button, Plugin.GetThemeAccentColor());
+            ImGui.PushStyleColor(ImGuiCol.Text, PluginUi.IsLightTheme ? accent : Vector4.One);
         var pressed = ImGui.Button(label, new Vector2(width, 0));
         if (selected)
-            ImGui.PopStyleColor();
+        {
+            var start = ImGui.GetItemRectMin();
+            var end = ImGui.GetItemRectMax();
+            ImGui.GetWindowDrawList().AddRectFilled(
+                new Vector2(start.X + 6f * PluginUi.Scale, end.Y - 2f * PluginUi.Scale),
+                new Vector2(end.X - 6f * PluginUi.Scale, end.Y),
+                ImGui.GetColorU32(accent),
+                2f);
+        }
+        ImGui.PopStyleColor(selected ? 3 : 2);
         return pressed;
     }
 

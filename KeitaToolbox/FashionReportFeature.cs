@@ -89,7 +89,13 @@ internal sealed class FashionReportFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("时尚品鉴助手", ImGuiTreeNodeFlags.DefaultOpen))
+        using var card = PluginUi.BeginFeatureCard(
+            "gs.fashion_report",
+            "时尚品鉴助手",
+            "在品鉴界面旁显示候选装备与染剂统计",
+            enabled: Plugin.Config.Features.FashionReportAssistant,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(

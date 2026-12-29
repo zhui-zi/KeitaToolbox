@@ -196,53 +196,63 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     public void DrawMovementControlSettings()
     {
-        if (!ImGui.CollapsingHeader("移动控制", ImGuiTreeNodeFlags.DefaultOpen))
+        var adv = Plugin.Config.Advanced;
+        var anyEnabled = adv.SpeedHack || adv.MovePermission || adv.SkillPostActionMove ||
+                         adv.NoFall || adv.JumpRestrictionImmunity || adv.ImmediateSprint;
+        using var card = PluginUi.BeginFeatureCard(
+            "move.control",
+            "移动控制",
+            "移动速度倍率、动作移动、防坠落与即刻冲刺",
+            enabled: anyEnabled,
+            badgeText: adv.SpeedHack ? $"移速 {lastSpeedMultiplier:0.##}×" : null,
+            badgeTone: adv.SpeedHack ? StatusTone.Info : null,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawToggle(
             "移动速度",
-            Plugin.Config.Advanced.SpeedHack,
-            value => Plugin.Config.Advanced.SpeedHack = value);
-        if (Plugin.Config.Advanced.SpeedHack)
+            adv.SpeedHack,
+            value => adv.SpeedHack = value);
+        if (adv.SpeedHack)
         {
             Plugin.DrawHelp("优先级：战斗中 → 周围有玩家 → 默认；小于等于 0 表示跳过该规则。");
-            DrawSpeedRuleSettings("副本规则", Plugin.Config.Advanced.DutySpeed, "Duty");
-            DrawSpeedRuleSettings("默认规则", Plugin.Config.Advanced.NormalSpeed, "Normal");
+            DrawSpeedRuleSettings("副本规则", adv.DutySpeed, "Duty");
+            DrawSpeedRuleSettings("默认规则", adv.NormalSpeed, "Normal");
 
             var territoryId = Plugin.ClientState.TerritoryType;
-            var useZoneRule = Plugin.Config.Advanced.ZoneSpeeds.ContainsKey(territoryId);
+            var useZoneRule = adv.ZoneSpeeds.ContainsKey(territoryId);
             if (territoryId != 0 && ImGui.Checkbox("当前区域使用独立规则", ref useZoneRule))
             {
                 if (useZoneRule)
-                    Plugin.Config.Advanced.ZoneSpeeds[territoryId] = new SpeedRuleSettings();
+                    adv.ZoneSpeeds[territoryId] = new SpeedRuleSettings();
                 else
-                    Plugin.Config.Advanced.ZoneSpeeds.Remove(territoryId);
+                    adv.ZoneSpeeds.Remove(territoryId);
                 Plugin.Config.Save();
             }
 
             if (territoryId != 0 &&
-                Plugin.Config.Advanced.ZoneSpeeds.TryGetValue(territoryId, out var zoneRule))
+                adv.ZoneSpeeds.TryGetValue(territoryId, out var zoneRule))
             {
                 DrawSpeedRuleSettings($"区域 {territoryId}", zoneRule, $"Zone{territoryId}");
             }
 
-            Plugin.DrawColoredWrapped(
-                new Vector4(0.35f, 0.85f, 1f, 1f),
-                $"当前移动倍率：{lastSpeedMultiplier:0.##}×");
+            PluginUi.DrawStatusBanner(StatusTone.Info, $"当前移动倍率：{lastSpeedMultiplier:0.##}×");
         }
 
+        PluginUi.DrawSectionHeader("动作与跳跃");
         DrawToggle(
             "受限动作期间允许移动",
-            Plugin.Config.Advanced.MovePermission,
-            value => Plugin.Config.Advanced.MovePermission = value);
+            adv.MovePermission,
+            value => adv.MovePermission = value);
         DrawToggle(
             "动作结束后立即移动",
-            Plugin.Config.Advanced.SkillPostActionMove,
-            value => Plugin.Config.Advanced.SkillPostActionMove = value);
+            adv.SkillPostActionMove,
+            value => adv.SkillPostActionMove = value);
         DrawToggle(
             "防坠落",
-            Plugin.Config.Advanced.NoFall,
-            value => Plugin.Config.Advanced.NoFall = value);
+            adv.NoFall,
+            value => adv.NoFall = value);
         DrawJumpRestrictionSettings();
         DrawImmediateSprintSettings();
     }
@@ -250,97 +260,112 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     public void DrawCombatOffenseSettings()
     {
         DrawActionAndDisplacementSettings();
-        ImGui.Spacing();
         DrawPartyBuffSettings();
     }
 
     public void DrawExplorationAndTeleportSettings()
     {
         DrawPositionAndExplorationSettings();
-        ImGui.Spacing();
         DrawTeleportSettings();
     }
 
     public void DrawSystemAndDiagnosticsSettings()
     {
         DrawSystemStateSettings();
-        ImGui.Spacing();
         DrawDiagnosticsSettings();
     }
 
     private void DrawActionAndDisplacementSettings()
     {
-        if (!ImGui.CollapsingHeader("技能距离与强制位移", ImGuiTreeNodeFlags.DefaultOpen))
+        var adv = Plugin.Config.Advanced;
+        var anyEnabled = adv.ActionRange || adv.GapCloserRange || adv.AntiKnockback;
+        using var card = PluginUi.BeginFeatureCard(
+            "combat.action_range",
+            "技能距离与强制位移",
+            "延长技能/突进距离与自动防击退",
+            enabled: anyEnabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawToggle(
             "延长技能距离",
-            Plugin.Config.Advanced.ActionRange,
-            value => Plugin.Config.Advanced.ActionRange = value);
-        if (Plugin.Config.Advanced.ActionRange)
+            adv.ActionRange,
+            value => adv.ActionRange = value);
+        if (adv.ActionRange)
         {
-            var value = Plugin.Config.Advanced.ActionRangeValue;
+            ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
+            var value = adv.ActionRangeValue;
             if (ImGui.DragFloat("技能距离加成", ref value, 0.1f, 0f, 3f, "%.1f"))
             {
-                Plugin.Config.Advanced.ActionRangeValue = Math.Clamp(value, 0f, 3f);
+                adv.ActionRangeValue = Math.Clamp(value, 0f, 3f);
                 Plugin.Config.Save();
             }
         }
 
         DrawToggle(
             "扩展突进技能距离",
-            Plugin.Config.Advanced.GapCloserRange,
-            value => Plugin.Config.Advanced.GapCloserRange = value);
+            adv.GapCloserRange,
+            value => adv.GapCloserRange = value);
         DrawToggle(
             "自动防击退",
-            Plugin.Config.Advanced.AntiKnockback,
-            value => Plugin.Config.Advanced.AntiKnockback = value);
-        if (Plugin.Config.Advanced.AntiKnockback)
+            adv.AntiKnockback,
+            value => adv.AntiKnockback = value);
+        if (adv.AntiKnockback)
             DrawKnockbackSettings();
     }
 
     private void DrawPositionAndExplorationSettings()
     {
-        if (!ImGui.CollapsingHeader("位置与探索", ImGuiTreeNodeFlags.DefaultOpen))
+        var adv = Plugin.Config.Advanced;
+        var anyEnabled = adv.LocalFlight || adv.ZOffset;
+        using var card = PluginUi.BeginFeatureCard(
+            "move.exploration",
+            "位置与探索",
+            "本地飞行模式与 Z 轴高度偏移",
+            enabled: anyEnabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawLocalFlightSettings();
 
-        var zOffset = Plugin.Config.Advanced.ZOffset;
+        var zOffset = adv.ZOffset;
         if (ImGui.Checkbox("Z 轴偏移", ref zOffset))
         {
-            if (zOffset && !Plugin.Config.Advanced.ZOffset)
-                Plugin.Config.Advanced.ZOffsetValue = 0f;
-            Plugin.Config.Advanced.ZOffset = zOffset;
+            if (zOffset && !adv.ZOffset)
+                adv.ZOffsetValue = 0f;
+            adv.ZOffset = zOffset;
             Plugin.Config.Save();
             UpdateHookStates();
         }
 
-        if (!Plugin.Config.Advanced.ZOffset)
+        if (!adv.ZOffset)
             return;
 
-        var deepDungeonMode = Plugin.Config.Advanced.DeepDungeonZOffsetMode;
+        var deepDungeonMode = adv.DeepDungeonZOffsetMode;
         if (ImGui.Checkbox("死宫特供模式", ref deepDungeonMode))
         {
-            Plugin.Config.Advanced.DeepDungeonZOffsetMode = deepDungeonMode;
+            adv.DeepDungeonZOffsetMode = deepDungeonMode;
             Plugin.Config.Save();
             UpdateHookStates();
         }
         Plugin.DrawHelp(
             "通过移动数据应用偏移；进入深层迷宫后，整十层以及特定第 99 层自动恢复正常高度。");
 
-        var previous = Plugin.Config.Advanced.ZOffsetValue;
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
+        var previous = adv.ZOffsetValue;
         var value = previous;
         if (ImGui.DragFloat("Z 轴偏移量", ref value, 0.1f, -10f, 10f, "%.1f"))
         {
             value = Math.Clamp(value, -10f, 10f);
-            Plugin.Config.Advanced.ZOffsetValue = value;
-            if (!Plugin.Config.Advanced.DeepDungeonZOffsetMode)
+            adv.ZOffsetValue = value;
+            if (!adv.DeepDungeonZOffsetMode)
                 ApplyVerticalOffset(value - previous);
             Plugin.Config.Save();
         }
 
-        if (Plugin.Config.Advanced.DeepDungeonZOffsetMode &&
+        if (adv.DeepDungeonZOffsetMode &&
             (normalMovementHook == null || combatMovementHook == null))
         {
             Plugin.DrawDisabledWrapped("当前游戏版本无法使用死宫特供模式。");
@@ -349,7 +374,13 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawSystemStateSettings()
     {
-        if (!ImGui.CollapsingHeader("系统状态", ImGuiTreeNodeFlags.DefaultOpen))
+        using var card = PluginUi.BeginFeatureCard(
+            "sys.heartbeat",
+            "系统状态（保持心电图）",
+            "持续保持在线状态显示，支持副本内自动暂停",
+            enabled: Plugin.Config.Advanced.KeepHeartbeat,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawHeartbeatSettings();
@@ -357,27 +388,39 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawTeleportSettings()
     {
-        if (!ImGui.CollapsingHeader("位置传送", ImGuiTreeNodeFlags.DefaultOpen))
+        using var card = PluginUi.BeginFeatureCard(
+            "move.teleport",
+            "位置传送",
+            "传送到鼠标选点或地图旗标位置",
+            badgeText: mouseTeleportArmed ? "选点中" : "快捷工具",
+            badgeTone: mouseTeleportArmed ? StatusTone.Warning : StatusTone.Info,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
-        if (ImGui.Button("传送到鼠标位置", new Vector2(-1f, 0f)))
+        if (ImGui.Button("传送到鼠标位置"))
             ArmMouseTeleport();
-        if (mouseTeleportArmed)
-            Plugin.DrawColoredWrapped(new Vector4(0.35f, 0.85f, 1f, 1f), "选点中：左键传送，右键取消。");
-        else
-            Plugin.DrawHelp("点击后左键选点；命令会传送到当前鼠标位置。");
-        Plugin.DrawCommandHelp("/ktb mouse");
-
-        if (ImGui.Button("传送到地图旗标", new Vector2(-1f, 0f)))
+        ImGui.SameLine();
+        if (ImGui.Button("传送到地图旗标"))
             TeleportToFlag();
-        Plugin.DrawCommandHelp("/ktb flag");
 
+        if (mouseTeleportArmed)
+            PluginUi.DrawStatusBanner(StatusTone.Info, "选点中：左键传送到目标位置，右键取消。");
+        else
+            Plugin.DrawHelp("点击“传送到鼠标位置”后左键选点；命令会直接传送到当前鼠标或旗标位置。");
+
+        Plugin.DrawCommandHelp("/ktb mouse", "/ktb flag");
         DrawDiveServiceStatus("位置传送");
     }
 
     private void DrawDiagnosticsSettings()
     {
-        if (!ImGui.CollapsingHeader("诊断"))
+        using var card = PluginUi.BeginFeatureCard(
+            "sys.diagnostics",
+            "诊断与调试日志",
+            "记录高级工具初始化与执行排查日志",
+            enabled: Plugin.Config.Advanced.DebugLogging);
+        if (!card.IsOpen)
             return;
 
         var debug = Plugin.Config.Advanced.DebugLogging;
@@ -392,13 +435,18 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
     public void DrawCombatUtilitySettings()
     {
         DrawSurvivalSettings();
-        ImGui.Spacing();
         DrawStatusResistanceSettings();
     }
 
     private void DrawSurvivalSettings()
     {
-        if (!ImGui.CollapsingHeader("生存与紧急操作"))
+        using var card = PluginUi.BeginFeatureCard(
+            "combat.survival",
+            "生存与紧急操作",
+            "副本原地复活与触发无敌",
+            enabled: Plugin.Config.Advanced.SelfResurrect,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         DrawToggle(
@@ -407,7 +455,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
             value => Plugin.Config.Advanced.SelfResurrect = value);
         Plugin.DrawHelp("野外不可用；副本内死亡后需手动点击“返回”。");
 
-        if (ImGui.Button("触发无敌", new Vector2(-1f, 0f)))
+        if (ImGui.Button("触发无敌"))
             TriggerInvincibility();
         Plugin.DrawCommandHelp("/ktb invincible");
         DrawDiveServiceStatus("触发无敌");
@@ -415,7 +463,14 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
 
     private void DrawStatusResistanceSettings()
     {
-        if (!ImGui.CollapsingHeader("异常状态与强制移动"))
+        var anyEnabled = Plugin.Config.Features.IgnoreCharmAndFear || Plugin.Config.Features.StatusBlock;
+        using var card = PluginUi.BeginFeatureCard(
+            "combat.status_resistance",
+            "异常状态与强制移动",
+            "无视魅惑恐惧与滑冰状态屏蔽",
+            enabled: anyEnabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         var ignoreCharm = Plugin.Config.Features.IgnoreCharmAndFear;
@@ -451,6 +506,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
         }
         Plugin.DrawHelp("仅在 PvP 区域内延长交互距离。");
 
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
         var range = Plugin.Config.CombatUtilities.FrontlineRangeBonus;
         if (ImGui.DragFloat("战场距离加成", ref range, 1f, 0f, 40f, "%.0f"))
         {

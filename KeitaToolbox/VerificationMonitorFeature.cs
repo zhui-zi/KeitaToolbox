@@ -110,6 +110,15 @@ internal sealed class VerificationMonitorFeature : IDisposable
     public void DrawSettings()
     {
         var settings = Plugin.Config.VerificationMonitor;
+        using var card = PluginUi.BeginFeatureCard(
+            "int.verification",
+            "插件验证监控",
+            "统一追踪已加载插件验证到期时间与提醒",
+            enabled: settings.Enabled,
+            defaultOpen: true);
+        if (!card.IsOpen)
+            return;
+
         if (Plugin.DrawFeatureToggle(
                 "插件验证监控",
                 settings.Enabled,
@@ -131,8 +140,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
             value => settings.ShowServerInfoBar = value,
             ApplyEntryVisibility);
 
-        ImGui.Spacing();
-        ImGui.TextUnformatted("提醒方式");
+        PluginUi.DrawSectionHeader("提醒方式");
         DrawCheckbox(
             "Dalamud 通知中心",
             settings.NotifyWithDalamud,
@@ -158,7 +166,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
             Plugin.DrawDisabledWrapped($"上次刷新：{lastRefreshAt:HH:mm:ss}");
         }
 
-        ImGui.Separator();
+        PluginUi.DrawSectionHeader("监控状态");
         foreach (var state in states.Where(state => IsTargetInstalled(state.Target)))
             DrawState(state);
     }
@@ -175,7 +183,7 @@ internal sealed class VerificationMonitorFeature : IDisposable
             return;
 
         ImGui.SetNextWindowSize(
-            new System.Numerics.Vector2(560f, 0f),
+            new System.Numerics.Vector2(560f * PluginUi.Scale, 0f),
             ImGuiCond.Appearing);
         if (!ImGui.Begin(
                 "插件验证入口##KeitaToolboxVerificationDiscord",

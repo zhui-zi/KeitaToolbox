@@ -48,7 +48,14 @@ internal sealed unsafe class PartyAliasFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("小队姓名伪装"))
+        using var card = PluginUi.BeginFeatureCard(
+            "party.alias",
+            "小队姓名伪装",
+            "自定义本机小队列表与头顶姓名别名",
+            enabled: Settings.Enabled,
+            badgeText: Settings.Enabled ? $"已启用 · {MemberCount}/8" : "未启用",
+            badgeTone: Settings.Enabled ? StatusTone.Success : StatusTone.Neutral);
+        if (!card.IsOpen)
             return;
 
         var enabled = Settings.Enabled;
@@ -63,17 +70,18 @@ internal sealed unsafe class PartyAliasFeature : IDisposable
         ImGui.TextDisabled($"当前成员 {MemberCount}/8");
         Plugin.DrawHelp("按小队列表实际显示顺序设置别名，仅改写本机小队列表和对应成员的头顶姓名。");
 
-        var tableHeight = MathF.Max(260f, ImGui.GetTextLineHeightWithSpacing() * 10f);
+        var scale = PluginUi.Scale;
+        var tableHeight = MathF.Max(230f * scale, ImGui.GetTextLineHeightWithSpacing() * 9.5f);
         var tableFlags = ImGuiTableFlags.Borders |
                          ImGuiTableFlags.RowBg |
                          ImGuiTableFlags.ScrollY |
                          ImGuiTableFlags.SizingStretchProp;
-        if (ImGui.BeginTable("##PartyAliases", 4, tableFlags, new Vector2(0f, tableHeight)))
+        if (ImGui.BeginTable("##PartyAliases", 4, tableFlags, new Vector2(-PluginUi.CurrentRightInset, tableHeight)))
         {
-            ImGui.TableSetupColumn("位置", ImGuiTableColumnFlags.WidthFixed, 54f * ImGuiHelpers.GlobalScale);
+            ImGui.TableSetupColumn("位置", ImGuiTableColumnFlags.WidthFixed, 54f * scale);
             ImGui.TableSetupColumn("当前姓名", ImGuiTableColumnFlags.WidthStretch, 1.1f);
             ImGui.TableSetupColumn("显示别名", ImGuiTableColumnFlags.WidthStretch, 1.4f);
-            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 60f * ImGuiHelpers.GlobalScale);
+            ImGui.TableSetupColumn("操作", ImGuiTableColumnFlags.WidthFixed, 60f * scale);
             ImGui.TableSetupScrollFreeze(0, 1);
             ImGui.TableHeadersRow();
 
@@ -91,8 +99,6 @@ internal sealed unsafe class PartyAliasFeature : IDisposable
             Plugin.NamePlateGui.RequestRedraw();
         }
 
-        ImGui.Spacing();
-        ImGui.Separator();
     }
 
     private void DrawAliasRow(int slot)

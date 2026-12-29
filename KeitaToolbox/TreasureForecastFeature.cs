@@ -426,9 +426,19 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     public void DrawSettings()
     {
         var settings = Plugin.Config.TreasureForecast;
+        var scale = PluginUi.Scale;
+
+        using var card = PluginUi.BeginFeatureCard(
+            "duty.treasure_forecast",
+            "挖宝选门 / 转盘结果预测",
+            "宝物库选门、转盘与巡梦金库实时预测与语音播报",
+            enabled: Plugin.Config.Features.TreasureForecast,
+            defaultOpen: true);
+        if (!card.IsOpen)
+            return;
 
         Plugin.DrawFeatureToggle(
-            "启用挖宝选门 / 转盘结果预测",
+            "挖宝选门 / 转盘结果预测",
             Plugin.Config.Features.TreasureForecast,
             value => Plugin.Config.Features.TreasureForecast = value);
         Plugin.DrawHelp(
@@ -437,9 +447,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
 
         DrawHookStatus();
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.TextUnformatted("预测项目");
+        PluginUi.DrawSectionHeader("预测项目");
 
         DrawCheckbox("选门结果预测（开门成功 / 退场）", settings.PredictGate, v => settings.PredictGate = v);
         DrawCheckbox("转盘结果预测（G10 / G12 / G15 魔物与退场）", settings.PredictWheel, v => settings.PredictWheel = v);
@@ -447,9 +455,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         DrawCheckbox("仅在已知宝物库地图内解析网络包", settings.OnlyInTreasureTerritory, v => settings.OnlyInTreasureTerritory = v);
         Plugin.DrawHelp("建议开启，可避免在非宝物库地图产生额外扫描开销。");
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.TextUnformatted("播报方式");
+        PluginUi.DrawSectionHeader("播报方式");
 
         DrawCheckbox("本地聊天栏输出", settings.SendToLocalChat, v => settings.SendToLocalChat = v);
         DrawCheckbox("小队频道播报（/p）", settings.SendToPartyChat, v => settings.SendToPartyChat = v);
@@ -459,7 +465,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         {
             ImGui.Indent();
             var prefix = settings.PartyChatPrefix;
-            ImGui.SetNextItemWidth(220f);
+            ImGui.SetNextItemWidth(220f * scale);
             if (ImGui.InputText("小队播报前缀", ref prefix, 32))
             {
                 settings.PartyChatPrefix = prefix;
@@ -468,7 +474,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
 
             var soundEffect = settings.PartyChatSoundEffect;
             var currentSoundLabel = soundEffect == 0 ? "无提示音" : $"<se.{soundEffect}>";
-            ImGui.SetNextItemWidth(160f);
+            ImGui.SetNextItemWidth(160f * scale);
             if (ImGui.BeginCombo("小队提示音", currentSoundLabel))
             {
                 try
@@ -501,9 +507,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         DrawCheckbox("游戏浮窗提示（Toast）", settings.ShowToast, v => settings.ShowToast = v);
         DrawCheckbox("Dalamud 通知提醒", settings.ShowNotification, v => settings.ShowNotification = v);
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.TextUnformatted("TTS 语音播报");
+        PluginUi.DrawSectionHeader("TTS 语音播报");
 
         DrawCheckbox("启用 TTS 语音播报", settings.EnableTts, v => settings.EnableTts = v);
 
@@ -511,7 +515,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
         {
             ImGui.Indent();
             var mode = settings.TtsMode;
-            ImGui.SetNextItemWidth(300f);
+            ImGui.SetNextItemWidth(300f * scale);
             if (ImGui.BeginCombo("语音引擎", GetTtsModeLabel(mode)))
             {
                 try
@@ -543,7 +547,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             if (mode is TreasureForecastTtsMode.Auto or TreasureForecastTtsMode.SystemSapi)
             {
                 var volume = settings.SapiVolume;
-                ImGui.SetNextItemWidth(220f);
+                ImGui.SetNextItemWidth(220f * scale);
                 if (ImGui.SliderInt("系统语音音量", ref volume, 0, 100))
                 {
                     settings.SapiVolume = Math.Clamp(volume, 0, 100);
@@ -551,7 +555,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
                 }
 
                 var rate = settings.SapiRate;
-                ImGui.SetNextItemWidth(220f);
+                ImGui.SetNextItemWidth(220f * scale);
                 if (ImGui.SliderInt("系统语音语速", ref rate, -10, 10))
                 {
                     settings.SapiRate = Math.Clamp(rate, -10, 10);
@@ -562,7 +566,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             if (mode == TreasureForecastTtsMode.CustomCommand)
             {
                 var customCommand = settings.CustomTtsCommand;
-                ImGui.SetNextItemWidth(320f);
+                ImGui.SetNextItemWidth(300f * scale);
                 if (ImGui.InputText("自定义命令模板", ref customCommand, 128))
                 {
                     settings.CustomTtsCommand = customCommand;
@@ -574,7 +578,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             ImGui.Unindent();
         }
 
-        ImGui.Spacing();
+        PluginUi.DrawSectionHeader("测试与诊断");
         if (ImGui.Button("测试巡梦金库播报"))
         {
             var sample = TreasureForecastPolicy.CreateHypnoslotRollResult(
@@ -602,12 +606,9 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
                 history.Clear();
         }
 
-        ImGui.Spacing();
         DrawCheckbox("记录调试日志", settings.DebugLogging, v => settings.DebugLogging = v);
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.TextUnformatted("最近预测记录");
+        PluginUi.DrawSectionHeader("最近预测记录");
         DrawHistoryList();
     }
 
@@ -615,13 +616,11 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
     {
         var receiveOk = IsReceivePacketHookActive;
         var mapEffectOk = IsMapEffectHookActive;
-        var color = receiveOk && mapEffectOk
-            ? new Vector4(0.45f, 0.85f, 0.45f, 1f)
-            : new Vector4(0.95f, 0.65f, 0.25f, 1f);
+        var tone = receiveOk && mapEffectOk ? StatusTone.Success : StatusTone.Warning;
         var status = receiveOk && mapEffectOk
             ? "网络监听状态：正常（选门 / 转盘 / 巡梦金库已就绪）"
             : $"网络监听状态：部分就绪（选门/转盘={(receiveOk ? "正常" : "不可用")}，巡梦金库={(mapEffectOk ? "正常" : "不可用")}）";
-        ImGui.TextColored(color, status);
+        PluginUi.DrawStatusBanner(tone, status);
     }
 
     private void DrawHistoryList()
@@ -636,7 +635,7 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             return;
         }
 
-        if (!ImGui.BeginChild("TreasureForecastHistory", new Vector2(0f, 180f), true))
+        if (!ImGui.BeginChild("TreasureForecastHistory", new Vector2(-PluginUi.CurrentRightInset, 175f * PluginUi.Scale), true))
         {
             ImGui.EndChild();
             return;
@@ -647,8 +646,8 @@ internal sealed unsafe class TreasureForecastFeature : IDisposable
             foreach (var entry in snapshot)
             {
                 var color = entry.Result.IsSuccess
-                    ? new Vector4(0.45f, 0.88f, 0.50f, 1f)
-                    : new Vector4(0.95f, 0.45f, 0.40f, 1f);
+                    ? PluginUi.SuccessColor
+                    : PluginUi.DangerColor;
                 ImGui.TextColored(
                     color,
                     $"[{entry.Timestamp:HH:mm:ss}] {entry.Result.DungeonName} - {entry.Result.Summary}");

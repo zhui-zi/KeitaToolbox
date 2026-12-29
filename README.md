@@ -2,6 +2,10 @@
 
 KeitaToolbox is a Dalamud CN plugin providing duty, recruitment, movement, combat, Occult Crescent, global frosted-glass theme blur, and quality-of-life automation.
 
+## Settings Interface
+
+Open the main window with `/ktb` (or `/keitatoolbox`). The settings layout provides an Overview dashboard with quick actions and clickable live module status, a sidebar global search bar (supporting feature names, keywords, and `/ktb` commands), grouped navigation with active feature counts, a dedicated Appearance page for theme blur and floating dock settings, unified collapsible feature cards, and a searchable Command Reference tab with click-to-copy command pills.
+
 Startup, floating icon docking, and PvP switching support AEAssist V3 and AEAssist4. Startup prefers a loaded version and defaults to AEAssist4 when both are idle. Dalamud manages AEAssist4 updates.
 
 Magic Pot automation integrates with DailyRoutines, BOCCHI, AEAssist, vnavmesh, Lifestream, and EdgeTTS.

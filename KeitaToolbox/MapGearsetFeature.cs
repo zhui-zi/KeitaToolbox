@@ -141,7 +141,17 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("按地图自动切换装备套装"))
+        var enabled = Plugin.Config.Features.MapGearsetSwitch;
+        var ruleCount = Plugin.Config.MapGearset.Rules.Count;
+        using var card = PluginUi.BeginFeatureCard(
+            "char.map_gearset",
+            "按地图自动切换装备套装",
+            "进入指定地图后自动切换对应职业套装",
+            enabled: enabled,
+            badgeText: enabled && ruleCount > 0 ? $"已启用 · {ruleCount} 规则" : null,
+            badgeTone: enabled ? StatusTone.Success : StatusTone.Neutral,
+            defaultOpen: true);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -156,6 +166,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
                     Plugin.Scheduler.Cancel(ScheduleGroup);
             });
 
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
         var delay = Plugin.Config.MapGearset.DelayMs;
         if (ImGui.InputInt("切换延迟（毫秒）", ref delay))
         {
@@ -170,7 +181,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
             Plugin.Config.Save();
         }
 
-        ImGui.Separator();
+        PluginUi.DrawSectionHeader($"切换规则（{ruleCount}）");
         for (var index = 0; index < Plugin.Config.MapGearset.Rules.Count; index++)
         {
             var rule = Plugin.Config.MapGearset.Rules[index];
@@ -187,7 +198,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
                 break;
             }
 
-            DrawTerritorySelector(rule);
+            ImGui.SameLine();
             if (ImGui.SmallButton($"添加当前地图（{Plugin.ClientState.TerritoryType}）"))
             {
                 var territory = Plugin.ClientState.TerritoryType;
@@ -199,6 +210,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
                 }
             }
 
+            DrawTerritorySelector(rule);
             DrawGearsetSelector(rule);
             ImGui.Separator();
             ImGui.PopID();
@@ -225,14 +237,16 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
 
     private void DrawTerritorySelector(MapGearsetRule rule)
     {
+        var scale = PluginUi.Scale;
         if (!territorySearches.TryGetValue(rule, out var search))
             search = string.Empty;
 
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         if (!ImGui.BeginCombo("地图", $"已选择 {rule.TerritoryIds.Count} 个地图"))
             return;
 
-        ImGui.SetNextItemWidth(320);
-        if (ImGui.InputText("搜索地图##MapGearset", ref search, 128))
+        ImGui.SetNextItemWidth(320f * scale);
+        if (ImGui.InputTextWithHint("##MapGearsetSearch", "搜索地图名称或 ID…", ref search, 128))
             territorySearches[rule] = search;
 
         var sheet = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>();
@@ -240,7 +254,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
         {
             if (ImGui.BeginChild(
                     "MapGearsetTerritoryList",
-                    new System.Numerics.Vector2(480, 260),
+                    new System.Numerics.Vector2(440f * scale, 240f * scale),
                     true))
             {
                 var normalizedSearch = search.Trim();
@@ -275,7 +289,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
         ImGui.Separator();
         if (!manualTerritoryIds.TryGetValue(rule, out var manualTerritory))
             manualTerritory = 0;
-        ImGui.SetNextItemWidth(180);
+        ImGui.SetNextItemWidth(160f * scale);
         if (ImGui.InputInt("手动添加地图 ID", ref manualTerritory))
             manualTerritoryIds[rule] = Math.Max(0, manualTerritory);
         ImGui.SameLine();
@@ -302,6 +316,7 @@ internal sealed unsafe class MapGearsetFeature : IDisposable
     private static void DrawGearsetSelector(MapGearsetRule rule)
     {
         var preview = GetGearsetLabel(rule.GearsetIndex);
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         if (!ImGui.BeginCombo("装备套装", preview))
             return;
 

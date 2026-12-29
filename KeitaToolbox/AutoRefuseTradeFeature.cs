@@ -200,7 +200,12 @@ internal sealed unsafe class AutoRefuseTradeFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("按条件自动拒绝交易"))
+        using var card = PluginUi.BeginFeatureCard(
+            "party.refuse_trade",
+            "按条件自动拒绝交易",
+            "拒绝陌生交易请求并支持执行附加命令",
+            enabled: Plugin.Config.Features.AutoRefuseTrade);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -227,6 +232,7 @@ internal sealed unsafe class AutoRefuseTradeFeature : IDisposable
             Plugin.Config.Save();
         }
 
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
         var delay = Plugin.Config.Trade.DelayMs;
         if (ImGui.InputUInt("拒绝延迟（毫秒）", ref delay))
         {
@@ -248,12 +254,13 @@ internal sealed unsafe class AutoRefuseTradeFeature : IDisposable
             Plugin.Config.Save();
         }
 
+        PluginUi.DrawSectionHeader("附加命令");
         var commands = Plugin.Config.Trade.ExtraCommands;
         if (ImGui.InputTextMultiline(
-                "附加命令",
+                "##TradeExtraCommands",
                 ref commands,
                 4096,
-                new Vector2(0, 140)))
+                new Vector2(-PluginUi.CurrentRightInset, 120f * PluginUi.Scale)))
         {
             Plugin.Config.Trade.ExtraCommands = commands;
             Plugin.Config.Save();

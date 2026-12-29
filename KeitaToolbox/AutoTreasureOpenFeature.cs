@@ -340,7 +340,16 @@ internal sealed unsafe class AutoTreasureOpenFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("自动开箱"))
+        var count = Plugin.Config.Duty.TotalTreasureOpenCount;
+        var enabled = Plugin.Config.Features.AutoTreasureOpen;
+        using var card = PluginUi.BeginFeatureCard(
+            "duty.treasure_open",
+            "自动开箱",
+            "副本脱战后自动开启附近宝箱并返回原位",
+            enabled: enabled,
+            badgeText: enabled && count > 0 ? $"已启用 · 累计 {count}" : null,
+            badgeTone: enabled ? StatusTone.Success : StatusTone.Neutral);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
@@ -356,30 +365,11 @@ internal sealed unsafe class AutoTreasureOpenFeature : IDisposable
             Plugin.Config.Save();
         }
 
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         var maxDistance = Plugin.Config.Duty.TreasureOpenMaxDistance;
-        if (ImGui.SliderFloat("最大距离（yalms）", ref maxDistance, 1f, 100f, "%.0f"))
+        if (ImGui.SliderFloat("最大距离（米）", ref maxDistance, 1f, 100f, "%.0f"))
         {
             Plugin.Config.Duty.TreasureOpenMaxDistance = maxDistance;
-            Plugin.Config.Save();
-        }
-
-        DrawNonNegativeInput("扫描间隔（毫秒）", Plugin.Config.Duty.TreasureOpenCheckIntervalMs,
-            value => Plugin.Config.Duty.TreasureOpenCheckIntervalMs = value);
-        DrawNonNegativeInput("脱战等待（毫秒）", Plugin.Config.Duty.TreasureOpenPostCombatCooldownMs,
-            value => Plugin.Config.Duty.TreasureOpenPostCombatCooldownMs = value);
-        DrawNonNegativeInput("靠近后延迟（毫秒）", Plugin.Config.Duty.TreasureOpenMoveDelayMs,
-            value => Plugin.Config.Duty.TreasureOpenMoveDelayMs = value);
-        DrawNonNegativeInput("开箱后返回延迟（毫秒）", Plugin.Config.Duty.TreasureOpenReturnDelayMs,
-            value => Plugin.Config.Duty.TreasureOpenReturnDelayMs = value);
-        DrawNonNegativeInput("失败重试次数", Plugin.Config.Duty.TreasureOpenRetryCount,
-            value => Plugin.Config.Duty.TreasureOpenRetryCount = value);
-        DrawNonNegativeInput("重试间隔（毫秒）", Plugin.Config.Duty.TreasureOpenRetryDelayMs,
-            value => Plugin.Config.Duty.TreasureOpenRetryDelayMs = value);
-
-        var preventPullback = Plugin.Config.Duty.TreasureOpenPreventPullback;
-        if (ImGui.Checkbox("抑制位置回拉", ref preventPullback))
-        {
-            Plugin.Config.Duty.TreasureOpenPreventPullback = preventPullback;
             Plugin.Config.Save();
         }
 
@@ -390,11 +380,36 @@ internal sealed unsafe class AutoTreasureOpenFeature : IDisposable
             Plugin.Config.Save();
         }
 
-        var debugLog = Plugin.Config.Duty.ShowTreasureOpenDebugLog;
-        if (ImGui.Checkbox("记录调试日志", ref debugLog))
+        if (ImGui.TreeNode("高级时序与调试参数"))
         {
-            Plugin.Config.Duty.ShowTreasureOpenDebugLog = debugLog;
-            Plugin.Config.Save();
+            DrawNonNegativeInput("扫描间隔（毫秒）", Plugin.Config.Duty.TreasureOpenCheckIntervalMs,
+                value => Plugin.Config.Duty.TreasureOpenCheckIntervalMs = value);
+            DrawNonNegativeInput("脱战等待（毫秒）", Plugin.Config.Duty.TreasureOpenPostCombatCooldownMs,
+                value => Plugin.Config.Duty.TreasureOpenPostCombatCooldownMs = value);
+            DrawNonNegativeInput("靠近后延迟（毫秒）", Plugin.Config.Duty.TreasureOpenMoveDelayMs,
+                value => Plugin.Config.Duty.TreasureOpenMoveDelayMs = value);
+            DrawNonNegativeInput("开箱后返回延迟（毫秒）", Plugin.Config.Duty.TreasureOpenReturnDelayMs,
+                value => Plugin.Config.Duty.TreasureOpenReturnDelayMs = value);
+            DrawNonNegativeInput("失败重试次数", Plugin.Config.Duty.TreasureOpenRetryCount,
+                value => Plugin.Config.Duty.TreasureOpenRetryCount = value);
+            DrawNonNegativeInput("重试间隔（毫秒）", Plugin.Config.Duty.TreasureOpenRetryDelayMs,
+                value => Plugin.Config.Duty.TreasureOpenRetryDelayMs = value);
+
+            var preventPullback = Plugin.Config.Duty.TreasureOpenPreventPullback;
+            if (ImGui.Checkbox("抑制位置回拉", ref preventPullback))
+            {
+                Plugin.Config.Duty.TreasureOpenPreventPullback = preventPullback;
+                Plugin.Config.Save();
+            }
+
+            var debugLog = Plugin.Config.Duty.ShowTreasureOpenDebugLog;
+            if (ImGui.Checkbox("记录调试日志", ref debugLog))
+            {
+                Plugin.Config.Duty.ShowTreasureOpenDebugLog = debugLog;
+                Plugin.Config.Save();
+            }
+
+            ImGui.TreePop();
         }
 
         Plugin.DrawDisabledWrapped($"累计自动开箱：{Plugin.Config.Duty.TotalTreasureOpenCount}");
@@ -402,6 +417,7 @@ internal sealed unsafe class AutoTreasureOpenFeature : IDisposable
 
     private static void DrawNonNegativeInput(string label, int current, Action<int> setter)
     {
+        ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
         var value = current;
         if (!ImGui.InputInt(label, ref value))
             return;

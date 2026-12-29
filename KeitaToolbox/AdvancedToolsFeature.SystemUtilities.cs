@@ -101,6 +101,7 @@ internal sealed unsafe partial class AdvancedToolsFeature
 
     private void DrawKnockbackSettings()
     {
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         var selectedMode = Plugin.Config.Advanced.AntiKnockbackMode;
         if (ImGui.BeginCombo("处理方式", GetKnockbackModeLabel(selectedMode)))
         {
@@ -118,6 +119,7 @@ internal sealed unsafe partial class AdvancedToolsFeature
 
         if (Plugin.Config.Advanced.AntiKnockbackMode == KnockbackHandlingMode.DistanceScale)
         {
+            ImGui.SetNextItemWidth(PluginUi.CompactFieldWidth);
             var multiplier = Plugin.Config.Advanced.AntiKnockbackDistanceMultiplier;
             if (ImGui.DragFloat("距离倍率", ref multiplier, 0.05f, 0f, 2f, "%.2f"))
             {

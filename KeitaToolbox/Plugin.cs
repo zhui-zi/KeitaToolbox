@@ -321,7 +321,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private void OpenPvpSettings()
     {
-        selectedSettingsPage = SettingsPage.Pvp;
+        NavigateTo(SettingsPageId.Pvp);
         OpenWindow();
     }
 
@@ -385,8 +385,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
         if (trimmed.Equals("void", StringComparison.OrdinalIgnoreCase))
         {
-            selectedSettingsPage = SettingsPage.CharacterAndServices;
-            pendingVoidServicesTab = true;
+            NavigateTo(SettingsPageId.CharacterAndServices, tabIndex: 1);
             windowOpen = true;
             return;
         }

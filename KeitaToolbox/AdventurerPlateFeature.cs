@@ -48,18 +48,21 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
 
     public void DrawSettings()
     {
-        if (!ImGui.CollapsingHeader("冒险者铭牌查看器"))
+        using var card = PluginUi.BeginFeatureCard(
+            "char.plate_viewer",
+            "冒险者铭牌查看器",
+            "查看角色铭牌设计、肖像与资料并支持复制预设",
+            enabled: Plugin.Config.Features.AdventurerPlate);
+        if (!card.IsOpen)
             return;
 
         Plugin.DrawFeatureToggle(
-            "启用铭牌查看器",
+            "铭牌查看器",
             Plugin.Config.Features.AdventurerPlate,
             value => Plugin.Config.Features.AdventurerPlate = value);
         Plugin.DrawHelp("打开任意角色的冒险者铭牌时，读取其设计、肖像和资料，并在独立窗口中显示。不会修改对方数据。");
 
-        ImGui.Spacing();
-        ImGui.TextUnformatted("打开行为");
-        ImGui.Indent();
+        PluginUi.DrawSectionHeader("打开行为");
         var autoOpen = Plugin.Config.AdventurerPlate.AutoOpen;
         if (ImGui.Checkbox("打开铭牌时自动显示查看器", ref autoOpen))
         {
@@ -78,15 +81,15 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
             Plugin.Config.AdventurerPlate.Pinned = pinned;
             Plugin.Config.Save();
         }
-        ImGui.Unindent();
 
-        ImGui.Spacing();
-        ImGui.TextUnformatted("当前数据");
-        ImGui.Indent();
+        PluginUi.DrawSectionHeader("当前数据");
         ImGui.TextDisabled(latest == null ? "尚未捕获铭牌" : $"最近捕获：{latest.Name}");
-        if (latest != null && ImGui.Button("打开最近铭牌查看器"))
-            window.IsOpen = true;
-        ImGui.SameLine();
+        if (latest != null)
+        {
+            if (ImGui.Button("打开最近铭牌查看器"))
+                window.IsOpen = true;
+            ImGui.SameLine();
+        }
         if (ImGui.Button("清除缓存"))
         {
             latest = null;
@@ -94,11 +97,9 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
             window.Refresh(null, null);
             window.IsOpen = false;
         }
-        ImGui.Unindent();
 
         Plugin.DrawHelp("可使用命令打开查看器；窗口中可以复制肖像预设和铭牌文本。");
         Plugin.DrawCommandHelp("/ktb plate");
-        ImGui.Separator();
     }
 
     public bool HandleCommand(string args)
