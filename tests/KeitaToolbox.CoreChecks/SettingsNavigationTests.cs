@@ -17,8 +17,7 @@ public sealed class SettingsNavigationTests
         {
             var page = SettingsNavigationPolicy.GetPage(id);
             Assert.IsFalse(string.IsNullOrWhiteSpace(page.NavLabel), $"Missing NavLabel for {id}");
-            Assert.IsFalse(string.IsNullOrWhiteSpace(page.Title), $"Missing Title for {id}");
-            Assert.IsFalse(string.IsNullOrWhiteSpace(page.Description), $"Missing Description for {id}");
+            Assert.IsFalse(page.Tabs.Any(string.IsNullOrWhiteSpace), $"Missing tab label for {id}");
         }
     }
 
@@ -66,6 +65,35 @@ public sealed class SettingsNavigationTests
     }
 
     [TestMethod]
+    [DataRow("/ktb bell", "void.gear_retainer")]
+    [DataRow("/ktb bicolor", "void.storage_shop")]
+    [DataRow("/ktb flag", "move.teleport")]
+    [DataRow("/ktb blur on", "ui.window_blur")]
+    [DataRow("/KTB  BLUR  SETTINGS", "ui.window_blur")]
+    [DataRow("/ktb dock settings", "ui.floating_dock")]
+    [DataRow("/ktb autoinvite off", "party.auto_invite")]
+    [DataRow("/ktb pvp target", "pvp.suite")]
+    [DataRow("/ktb pvp 集火", "pvp.suite")]
+    public void SearchFindsTheRequestedCommandAndItsSettings(string query, string cardId)
+    {
+        var matches = SettingsNavigationPolicy.Search(query);
+        Assert.IsNotEmpty(matches, query);
+        Assert.AreEqual(cardId, matches[0].Entry.CardId);
+        var command = string.Join(' ', query.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        Assert.AreEqual(command, matches[0].Entry.Command, ignoreCase: true);
+    }
+
+    [TestMethod]
+    public void EveryReferenceCommandCanBeFoundInGlobalSearch()
+    {
+        foreach (var item in SettingsNavigationPolicy.CommandReferences)
+        {
+            var matches = SettingsNavigationPolicy.Search(item.Command);
+            Assert.IsTrue(matches.Any(match => match.Entry.Command == item.Command), item.Command);
+        }
+    }
+
+    [TestMethod]
     public void SearchReturnsEmptyForBlankQueryAndPrioritizesExactTitleMatch()
     {
         Assert.AreEqual(0, SettingsNavigationPolicy.Search(null).Count);
@@ -74,6 +102,34 @@ public sealed class SettingsNavigationTests
         var matches = SettingsNavigationPolicy.Search("自动开箱");
         Assert.IsTrue(matches.Count > 0);
         Assert.AreEqual("duty.treasure_open", matches[0].Entry.CardId);
+    }
+
+    [TestMethod]
+    public void RotationPanelsCountAsEnabledWithoutStartingCombat()
+    {
+        var rotation = new PvpRotationSettings();
+        Assert.IsFalse(rotation.Active);
+        rotation.ShowBar = true;
+        Assert.IsTrue(rotation.Active);
+        Assert.IsFalse(rotation.NeedsDisplayScan);
+        rotation.ShowBar = false;
+        rotation.ShowControl = true;
+        Assert.IsTrue(rotation.Active);
+        Assert.IsTrue(rotation.NeedsDisplayScan);
+        Assert.AreEqual(PvpRunMode.Off, rotation.Mode);
+    }
+
+    [TestMethod]
+    public void PvpPauseStatusIncludesAutomaticPausesWithoutChangingManualPause()
+    {
+        var settings = new PvpSettings();
+        Assert.IsFalse(settings.IsPaused(hasConflict: true));
+        settings.PauseWithOtherPlugins = true;
+        Assert.IsTrue(settings.IsPaused(hasConflict: true));
+        Assert.IsFalse(settings.IsPaused(hasConflict: false));
+        Assert.IsFalse(settings.Paused);
+        settings.Paused = true;
+        Assert.IsTrue(settings.IsPaused(hasConflict: false));
     }
 
     [TestMethod]

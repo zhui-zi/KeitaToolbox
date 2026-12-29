@@ -219,16 +219,16 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
 
     public void HandleCommand(string argument)
     {
-        var normalized = argument.Trim().ToLowerInvariant();
-        Plugin.Config.AutoInvite.RuntimeEnabled = normalized switch
+        var settings = Plugin.Config.AutoInvite;
+        if (AutoInvitePolicy.ResolveRuntimeCommand(argument, settings.RuntimeEnabled) is not { } enabled)
         {
-            "on" => true,
-            "off" => false,
-            _ => !Plugin.Config.AutoInvite.RuntimeEnabled,
-        };
+            Plugin.Chat.PrintError("[Keita 工具箱] 请使用 /ktb autoinvite on、off 或 toggle。");
+            return;
+        }
+        settings.RuntimeEnabled = enabled;
         Plugin.Config.Save();
         Plugin.Chat.Print(
-            $"[Keita 工具箱] 自动邀请已{(Plugin.Config.AutoInvite.RuntimeEnabled ? "开启" : "关闭")}。");
+            $"[Keita 工具箱] 自动邀请已{(enabled ? "开启" : "关闭")}。");
     }
 
     public void DrawSettings()
@@ -257,7 +257,7 @@ internal sealed unsafe class AutoInviteFeature : IDisposable
             Plugin.Config.AutoInvite.RuntimeEnabled = runtimeEnabled;
             Plugin.Config.Save();
         }
-        Plugin.DrawCommandHelp("/ktb autoinvite on|off|toggle");
+        Plugin.DrawCommandHelp("/ktb autoinvite on", "/ktb autoinvite off", "/ktb autoinvite toggle");
 
         ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
         var pattern = Plugin.Config.AutoInvite.TextPattern;

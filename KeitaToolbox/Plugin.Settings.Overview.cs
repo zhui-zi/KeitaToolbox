@@ -23,6 +23,7 @@ public sealed partial class Plugin
 
         ImGui.Dummy(new Vector2(0f, 4f * scale));
         var enabledCount = CountTotalEnabledFeatures();
+        var rightEdge = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("模块状态总览");
         ImGui.SameLine(0f, 10f * scale);
@@ -30,7 +31,7 @@ public sealed partial class Plugin
         ImGui.SameLine(0f, 14f * scale);
         ImGui.Checkbox("仅显示已启用", ref overviewOnlyEnabled);
         const string overviewHint = "点击任意项直达对应设置";
-        if (ImGui.GetContentRegionAvail().X > ImGui.CalcTextSize(overviewHint).X + 24f * scale)
+        if (rightEdge - ImGui.GetItemRectMax().X >= ImGui.CalcTextSize(overviewHint).X + 12f * scale)
         {
             ImGui.SameLine(0f, 12f * scale);
             ImGui.AlignTextToFramePadding();
@@ -39,8 +40,8 @@ public sealed partial class Plugin
 
         var f = Config.Features;
         var adv = Config.Advanced;
-        var pvp = Config.Pvp;
         var pvpAny = IsAnyPvpFeatureEnabled();
+        var pvpPaused = IsPvpPaused;
         var occultCount = occultPotFeature?.GetActiveFeatureCount() ?? 0;
 
         DrawOverviewGroup("日常与社交", scale,
@@ -66,9 +67,9 @@ public sealed partial class Plugin
             new("新月岛助手", occultCount > 0, SettingsPageId.OccultCrescent, 0, null,
                 occultCount > 0 ? $"{occultCount} 项开启" : "未启用",
                 occultCount > 0 ? StatusTone.Success : StatusTone.Neutral),
-            new("PvP 与战场", pvpAny, SettingsPageId.Pvp, 0, null,
-                !pvpAny ? "未启用" : pvp.Paused ? "已暂停" : "运行中",
-                !pvpAny ? StatusTone.Neutral : pvp.Paused ? StatusTone.Warning : StatusTone.Success),
+            new("PvP 与战场", pvpAny, SettingsPageId.Pvp, 0, "pvp.suite",
+                !pvpAny ? "未启用" : pvpPaused ? "已暂停" : pvpFeature?.IsRunning == true ? "运行中" : "已启用",
+                !pvpAny ? StatusTone.Neutral : pvpPaused ? StatusTone.Warning : StatusTone.Success),
             new("孤树无援", f.AutoOutOnALimb, SettingsPageId.GoldSaucer, 0, "gs.out_on_a_limb"),
             new("时尚品鉴助手", f.FashionReportAssistant, SettingsPageId.GoldSaucer, 0, "gs.fashion_report"),
         ]);
@@ -140,12 +141,12 @@ public sealed partial class Plugin
 
         if (IsAnyPvpFeatureEnabled())
         {
-            var paused = Config.Pvp.Paused;
-            var pvpLabel = paused ? "恢复 PvP 运行" : "暂停 PvP 功能";
+            var paused = IsPvpPaused;
+            var pvpLabel = Config.Pvp.Paused ? "恢复 PvP 运行" : paused ? "手动暂停 PvP" : "暂停 PvP 功能";
             PlaceAction(pvpLabel);
             if (DrawQuickToggleButton(pvpLabel, !paused, paused ? StatusTone.Warning : StatusTone.Success))
             {
-                Config.Pvp.Paused = !paused;
+                Config.Pvp.Paused = !Config.Pvp.Paused;
                 Config.Save();
             }
         }
@@ -262,14 +263,9 @@ public sealed partial class Plugin
     private void DrawGlobalSearchResults(float scale)
     {
         var matches = SettingsNavigationPolicy.Search(settingsSearchQuery);
-        DrawPageHeader(
-            $"搜索结果（{matches.Count}）",
-            $"关键词：{settingsSearchQuery.Trim()}  ·  点击任意卡片直接定位到对应功能",
-            scale);
-
         if (ImGui.SmallButton("返回当前页面"))
         {
-            settingsSearchQuery = string.Empty;
+            NavigateTo(selectedSettingsPage);
             return;
         }
 
@@ -297,7 +293,7 @@ public sealed partial class Plugin
 
             if (ImGui.InvisibleButton($"###SearchHit_{i}_{entry.CardId}", new Vector2(availWidth, cardHeight)))
             {
-                NavigateTo(entry.Page, entry.TabIndex, entry.CardId);
+                NavigateTo(entry.Page, entry.TabIndex, entry.CardId, entry.Command);
                 return;
             }
 
@@ -325,15 +321,16 @@ public sealed partial class Plugin
                 StatusTone.Info,
                 scale);
 
+            var titleWidth = availWidth - breadcrumbWidth - padX * 2f - 6f * scale;
             drawList.AddText(
                 new Vector2(min.X + padX, topY),
                 ImGui.GetColorU32(hovered ? accent : PluginUi.PrimaryTextColor),
-                entry.Title);
+                PluginUi.TruncateToWidth(entry.Title, titleWidth));
 
             if (!string.IsNullOrEmpty(entry.Command))
             {
                 var cmdX = min.X + padX + ImGui.CalcTextSize(entry.Title).X + 10f * scale;
-                if (cmdX + 80f * scale < max.X - breadcrumbWidth - padX)
+                if (cmdX + ImGui.CalcTextSize(entry.Command).X + 6f * scale <= max.X - breadcrumbWidth - padX)
                 {
                     drawList.AddText(
                         new Vector2(cmdX, topY),
@@ -357,7 +354,7 @@ public sealed partial class Plugin
         {
             if (count == 0)
                 return (null, StatusTone.Neutral);
-            return Config.Pvp.Paused ? ("暂停", StatusTone.Warning) : (count.ToString(), StatusTone.Success);
+            return IsPvpPaused ? ("暂停", StatusTone.Warning) : (count.ToString(), StatusTone.Success);
         }
 
         return count > 0 ? (count.ToString(), StatusTone.Success) : (null, StatusTone.Neutral);
@@ -400,7 +397,7 @@ public sealed partial class Plugin
             SettingsPageId.OccultCrescent =>
                 occultPotFeature?.GetActiveFeatureCount() ?? 0,
 
-            SettingsPageId.Pvp => CountEnabledPvpModules(),
+            SettingsPageId.Pvp => PvpFeature.CountEnabledPages(),
 
             SettingsPageId.GoldSaucer =>
                 BoolCount(f.AutoOutOnALimb) +
@@ -436,26 +433,9 @@ public sealed partial class Plugin
         };
     }
 
-    private bool IsAnyPvpFeatureEnabled() => CountEnabledPvpModules() > 0;
+    private static bool IsAnyPvpFeatureEnabled() => PvpFeature.CountEnabledPages() > 0;
 
-    private int CountEnabledPvpModules()
-    {
-        var c = Config.Pvp;
-        var d = c.Display;
-        return BoolCount(c.Marks.Active) +
-               BoolCount(c.Targets.Enabled || c.Marks.Cluster) +
-               BoolCount(c.Survival.Active) +
-               BoolCount(c.Finish.Active || c.Finish.DrawSmite) +
-               BoolCount(Config.MachinistTrigger.Enabled) +
-               BoolCount(c.Limit.Enabled || c.Limit.Hud || d.Timer ||
-                         (c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior))) +
-               BoolCount(c.Rotation.Mode != PvpRunMode.Off) +
-               BoolCount(c.Assist.Aoe || c.Assist.Sync) +
-               BoolCount(d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons) +
-               BoolCount(d.Focus || d.Custom) +
-               BoolCount(d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor || Config.Features.FrontlineRemoteInteraction) +
-               BoolCount(c.Experimental.Active);
-    }
+    private bool IsPvpPaused => pvpFeature?.IsPaused ?? Config.Pvp.IsPaused(fallbackPvpConflict);
 
     private static int BoolCount(bool value) => value ? 1 : 0;
 }

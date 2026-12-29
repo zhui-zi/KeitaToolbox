@@ -10,9 +10,6 @@ public sealed partial class Plugin
 
     private void DrawSelectedSettingsPage(float scale)
     {
-        var page = SettingsNavigationPolicy.GetPage(selectedSettingsPage);
-        DrawPageHeader(page.Title, page.Description, scale);
-
         switch (selectedSettingsPage)
         {
             case SettingsPageId.Overview:
@@ -58,36 +55,6 @@ public sealed partial class Plugin
                 DrawSystemAndAboutPage(scale);
                 break;
         }
-    }
-
-    private static void DrawPageHeader(string title, string description, float scale)
-    {
-        var drawList = ImGui.GetWindowDrawList();
-        var startPos = ImGui.GetCursorScreenPos();
-        var accent = PluginUi.AccentColor;
-        var barWidth = 3.5f * scale;
-
-        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + barWidth + 9f * scale);
-        ImGui.BeginGroup();
-        ImGui.TextUnformatted(title);
-        DrawDisabledWrapped(description);
-        ImGui.EndGroup();
-
-        var endY = ImGui.GetItemRectMax().Y;
-        drawList.AddRectFilled(
-            new Vector2(startPos.X, startPos.Y + 2f * scale),
-            new Vector2(startPos.X + barWidth, MathF.Max(startPos.Y + 14f * scale, endY - 2f * scale)),
-            ImGui.GetColorU32(accent),
-            2f * scale);
-
-        ImGui.Dummy(new Vector2(0f, 5f * scale));
-        var sepStart = ImGui.GetCursorScreenPos();
-        drawList.AddLine(
-            sepStart,
-            new Vector2(sepStart.X + ImGui.GetContentRegionAvail().X, sepStart.Y),
-            ImGui.GetColorU32(PluginUi.SubtleDividerColor),
-            1f);
-        ImGui.Dummy(new Vector2(0f, 7f * scale));
     }
 
     private void DrawTabBar(SettingsPageId page, string id, Action<Func<int, ImGuiTabItemFlags>> drawTabs)

@@ -212,6 +212,15 @@ internal static class AethernetMenuPolicy
 
 internal static class AutoInvitePolicy
 {
+    internal static bool? ResolveRuntimeCommand(string argument, bool current) =>
+        argument.Trim().ToLowerInvariant() switch
+        {
+            "on" => true,
+            "off" => false,
+            "" or "toggle" => !current,
+            _ => null,
+        };
+
     internal static bool CanInvite(
         bool featureEnabled,
         bool runtimeEnabled,

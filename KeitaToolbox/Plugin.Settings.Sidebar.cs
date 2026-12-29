@@ -89,12 +89,13 @@ public sealed partial class Plugin
         try
         {
             ImGui.SetNextItemWidth(inputWidth);
-            ImGui.InputTextWithHint("##GlobalSettingsSearch", "搜索功能、命令…", ref settingsSearchQuery, 96);
+            if (ImGui.InputTextWithHint("##GlobalSettingsSearch", "搜索功能、命令…", ref settingsSearchQuery, 96))
+                pendingContentScrollTop = true;
             if (hasQuery)
             {
                 ImGui.SameLine(0f, gap);
                 if (ImGui.Button("×##ClearGlobalSearch", new Vector2(clearWidth, 0f)))
-                    settingsSearchQuery = string.Empty;
+                    NavigateTo(selectedSettingsPage);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip("清空搜索");
             }
@@ -130,12 +131,7 @@ public sealed partial class Plugin
         var end = new Vector2(pos.X + availWidth, pos.Y + rowHeight);
 
         if (ImGui.InvisibleButton($"###NavItem_{page.Id}", new Vector2(availWidth, rowHeight)))
-        {
-            selectedSettingsPage = page.Id;
-            settingsSearchQuery = string.Empty;
-            pendingContentScrollTop = true;
-            PluginUi.ClearRevealHighlight();
-        }
+            NavigateTo(page.Id);
 
         var hovered = ImGui.IsItemHovered();
         var drawList = ImGui.GetWindowDrawList();

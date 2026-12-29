@@ -23,20 +23,14 @@ public sealed partial class Plugin
 
     private void OpenWindow() => windowOpen = true;
 
-    internal void NavigateTo(SettingsPageId page, int tabIndex = -1, string? cardId = null)
+    internal void NavigateTo(SettingsPageId page, int tabIndex = -1, string? cardId = null, string? command = null)
     {
         selectedSettingsPage = page;
         settingsSearchQuery = string.Empty;
-        if (tabIndex >= 0)
-        {
-            pendingTabPage = page;
-            pendingTabIndex = tabIndex;
-        }
-        else
-        {
-            pendingTabPage = null;
-            pendingTabIndex = -1;
-        }
+        pendingTabPage = tabIndex >= 0 && SettingsNavigationPolicy.GetPage(page).Tabs.Length > 0 ? page : null;
+        pendingTabIndex = tabIndex;
+        pendingContentScrollTop = true;
+        PluginUi.ClearRevealHighlight();
 
         if (page == SettingsPageId.Pvp)
         {
@@ -44,17 +38,12 @@ public sealed partial class Plugin
                 pvpFeature?.SelectPage(PvpPage.Machinist);
             else if (string.Equals(cardId, "pvp.battlefield_points", StringComparison.Ordinal))
                 pvpFeature?.SelectPage(PvpPage.Battlefield);
+            else if (string.Equals(cardId, "pvp.suite", StringComparison.Ordinal))
+                pvpFeature?.SelectCommandSettings(command);
         }
 
-        if (!string.IsNullOrWhiteSpace(cardId))
-        {
+        if (cardId is not (null or "collection.browser" or "occult.pot" or "pvp.suite" or "sys.commands"))
             PluginUi.RequestCardReveal(cardId);
-            pendingContentScrollTop = false;
-        }
-        else
-        {
-            pendingContentScrollTop = true;
-        }
     }
 
     private void DrawWindow()

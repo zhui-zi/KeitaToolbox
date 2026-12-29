@@ -333,6 +333,17 @@ public sealed class PolicyTests
     }
 
     [TestMethod]
+    public void AutoInviteOnlyTogglesForAnExplicitToggleOrEmptyArgument()
+    {
+        Assert.IsTrue(AutoInvitePolicy.ResolveRuntimeCommand(" ON ", false));
+        Assert.IsFalse(AutoInvitePolicy.ResolveRuntimeCommand("off", true));
+        Assert.IsTrue(AutoInvitePolicy.ResolveRuntimeCommand("toggle", false));
+        Assert.IsFalse(AutoInvitePolicy.ResolveRuntimeCommand("", true));
+        Assert.IsNull(AutoInvitePolicy.ResolveRuntimeCommand("on|off|toggle", false));
+        Assert.IsNull(AutoInvitePolicy.ResolveRuntimeCommand("of", true));
+    }
+
+    [TestMethod]
     public void AutoInviteRequiresFreshAuthorityAndPartyState()
     {
         Assert.IsTrue(AutoInvitePolicy.CanInvite(true, true, false, true, true, 0, false, false, false));

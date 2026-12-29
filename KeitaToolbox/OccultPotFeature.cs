@@ -938,7 +938,7 @@ internal sealed partial class OccultPotFeature : IDisposable
                         "警告：无法隐藏撒娇罐，可能会引起绿玩惊诧。");
                     Plugin.DrawColoredWrapped(KnownColor.Gray.ToVector4(),
                         "需在新月岛野外、非战斗状态使用；再次执行或使用 off 可安全退出。");
-                    Plugin.DrawCommandHelp($"/ktb {UndergroundTestCommand} [on|off]");
+                    Plugin.DrawCommandHelp($"/ktb {UndergroundTestCommand} on", $"/ktb {UndergroundTestCommand} off");
                 }
                 else if (DangerZoneHandling == DangerZoneHandlingMode.Skip)
                     Plugin.DrawColoredWrapped(KnownColor.Gray.ToVector4(),

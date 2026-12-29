@@ -171,14 +171,14 @@ internal static class PluginUi
         var headerMin = ImGui.GetCursorScreenPos();
         var headerMax = new Vector2(headerMin.X + availWidth, headerMin.Y + headerHeight);
 
-        if (revealNow)
-            ImGui.SetScrollHereY(0.12f);
-
         if (ImGui.InvisibleButton($"###CardHeader_{id}", new Vector2(availWidth, headerHeight)))
         {
             isOpen = !isOpen;
             CardOpenStates[id] = isOpen;
         }
+
+        if (revealNow)
+            ImGui.SetScrollHereY(0.12f);
 
         var hovered = ImGui.IsItemHovered();
         var drawList = ImGui.GetWindowDrawList();
@@ -270,15 +270,17 @@ internal static class PluginUi
         }
 
         var rightLimitX = headerMax.X - 10f * scale;
-        if (!string.IsNullOrEmpty(resolvedBadge))
+        var titleSize = ImGui.CalcTextSize(title);
+        var badgeTextWidth = rightLimitX - contentX - titleSize.X - 24f * scale;
+        if (!string.IsNullOrEmpty(resolvedBadge) && badgeTextWidth >= ImGui.GetTextLineHeight())
         {
+            resolvedBadge = TruncateToWidth(resolvedBadge, badgeTextWidth);
             var pillWidth = MeasurePillWidth(resolvedBadge, scale);
             var pillMin = new Vector2(rightLimitX - pillWidth, headerMin.Y + MathF.Round((headerHeight - (ImGui.GetTextLineHeight() + 6f * scale)) * 0.5f));
             DrawPillAt(drawList, pillMin, resolvedBadge, resolvedTone, scale);
             rightLimitX = pillMin.X - 10f * scale;
         }
 
-        var titleSize = ImGui.CalcTextSize(title);
         var titlePos = new Vector2(contentX, headerMin.Y + MathF.Round((headerHeight - titleSize.Y) * 0.5f));
         var titleColor = isOpen || enabled == true || hovered ? PrimaryTextColor : Vector4.Lerp(PrimaryTextColor, SecondaryTextColor, 0.15f);
         drawList.AddText(titlePos, ImGui.GetColorU32(titleColor), title);
