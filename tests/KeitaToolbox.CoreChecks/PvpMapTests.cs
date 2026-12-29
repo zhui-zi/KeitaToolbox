@@ -115,6 +115,38 @@ public sealed class PvpMapTests
     }
 
     [TestMethod]
+    public void FullWidthMapLabelsKeepTimeProgressAndScoreSeparate()
+    {
+        var points = new PvpObjectives();
+        points.Observe(431, 0, 1, 2, "恒辉队 亚拉戈石文 ６０％ １５秒", 1000);
+        points.Observe(431, 0, 3, 4, "黑涡团 亚拉戈石文 ０１：３０", 1000);
+        Assert.AreEqual(60, points.Points[0].Percent);
+        Assert.AreEqual(15, points.Points[0].Seconds);
+        Assert.AreEqual(90, points.Points[1].Seconds);
+        Assert.AreEqual(1308, PvpObjectives.Score("０１：３０ 双蛇党 １，３０８ ／ １６００"));
+    }
+
+    [TestMethod]
+    [DataRow("/ 1600")]
+    [DataRow("黑涡团 — / 1,600")]
+    [DataRow("双蛇党 ／ １，６００")]
+    public void ScoreLimitAloneIsNotTheCurrentScore(string label)
+        => Assert.IsNull(PvpObjectives.Score(label));
+
+    [TestMethod]
+    public void ExpiredOvooProgressDoesNotKeepAddingPointsOnAnotherMap()
+    {
+        var points = new PvpObjectives();
+        points.Observe(888, 60596, 1, 2, "10% 3秒", 1000);
+        points.Observe(888, 60596, 3, 4, "50%", 1000);
+        Assert.AreEqual(96, points.Pending[2]);
+        points.Advance(4000);
+        Assert.AreEqual(80, points.Pending[2]);
+        points.Advance(31000);
+        Assert.IsNull(points.Pending[2]);
+    }
+
+    [TestMethod]
     public void UnknownTomelithRankDoesNotInventAnEstimate()
     {
         var points = new PvpObjectives();
