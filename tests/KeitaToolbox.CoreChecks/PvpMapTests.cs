@@ -7,6 +7,103 @@ namespace KeitaToolbox.CoreChecks;
 public sealed class PvpMapTests
 {
     [TestMethod]
+    public void SceneMarkersFollowEveryFrameWithoutMovingTheCombatSnapshot()
+    {
+        var player = PvpTestData.Actor(2);
+        var scanned = player.Position;
+        for (var frame = 1; frame <= 12; frame++)
+        {
+            var current = scanned + new Vector3(0.05f, 0.01f, -0.02f) * frame;
+            Assert.AreEqual(current, player.ScenePosition(player.Id, current));
+            Assert.AreEqual(scanned, player.Position);
+        }
+        var landing = new Vector3(-20, 3, 40);
+        Assert.AreEqual(landing, player.ScenePosition(player.Id, landing));
+        Assert.AreEqual(scanned, player.Position);
+    }
+
+    [TestMethod]
+    public void SceneMarkersRejectReusedSlotsAndInvalidCoordinates()
+    {
+        var player = PvpTestData.Actor(2);
+        Assert.IsNull(player.ScenePosition(3, Vector3.One));
+        Assert.IsNull(player.ScenePosition(2, new(float.NaN, 0, 1)));
+        Assert.IsNull(player.ScenePosition(2, new(0, float.PositiveInfinity, 1)));
+        Assert.AreEqual(Vector3.Zero, player.ScenePosition(2, Vector3.Zero));
+    }
+
+    [TestMethod]
+    public void FrontlineRadarUsesBattalionRegardlessOfEnemyOrCustomMarkerSettings()
+    {
+        var d = new PvpDisplay { FollowTeam = false, EnemyColor = Vector4.One, AllyColor = Vector4.Zero };
+        var unit = PvpTestData.Actor(2);
+        var colors = new[] { new Vector4(0.96f, 0.36f, 0.40f, 1), new Vector4(0.98f, 0.77f, 0.27f, 1),
+            new Vector4(0.27f, 0.65f, 0.96f, 1) };
+        CollectionAssert.AreEqual(new[] { "黑涡团", "双蛇党", "恒辉队" }, PvpObjectives.Names);
+        foreach (var enemy in new[] { true, false })
+        {
+            unit.Enemy = enemy;
+            var fallback = enemy ? d.EnemyColor : d.AllyColor;
+            for (var i = 0; i < colors.Length; i++)
+            {
+                unit.Team = i;
+                Assert.AreEqual(colors[i], d.RadarTint(PvpDuty.Frontline, unit));
+                Assert.AreEqual(fallback, d.MarkerTint(PvpDuty.Frontline, unit));
+                Assert.AreEqual(fallback, d.RadarTint(PvpDuty.Crystal, unit));
+                Assert.AreEqual(fallback, d.RadarTint(PvpDuty.Other, unit));
+            }
+            foreach (var unknown in new[] { -1, 3, 4, 255 })
+            {
+                unit.Team = unknown;
+                Assert.AreEqual(fallback, d.RadarTint(PvpDuty.Frontline, unit));
+            }
+        }
+        d.FollowTeam = true;
+        var markerColors = new[] { d.TeamOne, d.TeamTwo, d.TeamThree };
+        for (var i = 0; i < colors.Length; i++)
+        {
+            unit.Team = i;
+            Assert.AreEqual(markerColors[i], d.MarkerTint(PvpDuty.Frontline, unit));
+            Assert.AreEqual(colors[i], d.RadarTint(PvpDuty.Frontline, unit));
+        }
+    }
+
+    [TestMethod]
+    public void JournalIconsSkipClassesInsertedBetweenJobs()
+    {
+        Assert.AreEqual(0u, PvpJobGlyph.Icon(0));
+        Assert.AreEqual(62308u, PvpJobGlyph.Icon(26));
+        Assert.AreEqual(62309u, PvpJobGlyph.Icon(29));
+        Assert.AreEqual(62401u, PvpJobGlyph.Icon(19));
+        Assert.AreEqual(62408u, PvpJobGlyph.Icon(27));
+        Assert.AreEqual(62411u, PvpJobGlyph.Icon(31));
+        Assert.AreEqual(62422u, PvpJobGlyph.Icon(42));
+        var icons = PvpJobs.All.Select(PvpJobGlyph.Icon).ToArray();
+        Assert.IsTrue(icons.All(id => id is >= 62401 and <= 62422));
+        Assert.AreEqual(PvpJobs.All.Length, icons.Distinct().Count());
+    }
+
+    [TestMethod]
+    public void GlowKeepsWhiteStrokesAndTransparentEdgesAcrossAllTiles()
+    {
+        byte[] source = [24, 136, 200, 118, 255, 255, 255, 255, 25, 131, 205, 0, 144, 194, 227, 255];
+        var atlas = PvpJobGlyph.Atlas(source, 2);
+        Assert.AreEqual(4 * source.Length, atlas.Length);
+        CollectionAssert.AreEqual(new byte[] { 179, 67, 75, 118 }, atlas[..4]);
+        CollectionAssert.AreEqual(new byte[] { 183, 144, 50, 118 }, atlas[8..12]);
+        CollectionAssert.AreEqual(new byte[] { 50, 121, 179, 118 }, atlas[16..20]);
+        CollectionAssert.AreEqual(new byte[] { 255, 255, 255, 118 }, atlas[24..28]);
+        for (var i = 0; i < 32; i += 8)
+        {
+            CollectionAssert.AreEqual(new byte[] { 255, 255, 255, 255 }, atlas[(i + 4)..(i + 8)]);
+            Assert.AreEqual((byte)0, atlas[i + 35]);
+            Assert.IsTrue(atlas[i + 36] >= atlas[i] && atlas[i + 37] >= atlas[i + 1]);
+        }
+        Assert.AreEqual((byte)24, source[0]);
+        Assert.AreEqual((byte)118, source[3]);
+    }
+
+    [TestMethod]
     public void ClockAndProgressDoNotBecomeScoreValues()
     {
         Assert.IsNull(PvpObjectives.Score("黑涡团 65％"));

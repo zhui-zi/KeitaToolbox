@@ -27,7 +27,7 @@ internal sealed unsafe partial class PvpFeature
     private int sessionFires, sessionDefeats, sessionAffected;
     private float gauge;
     private readonly PvpGaugeTimer gaugeTimer = new();
-    private (long Time, uint Action, uint Target, int Hits, float Gauge)? submittedLb;
+    private PvpActionSnapshot? submittedLb;
     private uint pendingArea;
     private Vector3? testPoint;
     private long areaDeadline;
@@ -345,6 +345,7 @@ internal sealed unsafe partial class PvpFeature
         }
         var id = shape.Hostile || shape.Friendly ? move.Target.Id : character;
         var snapshot = move.Snapshot(combat.Now, shape.Limit);
+        if (inPvp && snapshot.Limit) EnableEvents();
         PvpActionResult result;
         submitting = true;
         try
@@ -389,8 +390,7 @@ internal sealed unsafe partial class PvpFeature
     {
         ObserveAcceptedAction(true, move.Action, ActionType.Action, combat.Now);
         if (move.Action == 29054) guardUntil = move.Time + 1000;
-        if (!training && move.Limit)
-            submittedLb = (move.Time, move.Action, move.Target, move.Hits, gauge);
+        if (!training && move.Limit) submittedLb = move;
         combat.Committed(move, readyAt);
         detail = $"已提交 {Name(move.Action)} · {move.Reason}";
         runLog.Record(PvpLevel.Debug, move.Reason, $"{Name(move.Action)} ({move.Action}) 已提交");
@@ -420,14 +420,10 @@ internal sealed unsafe partial class PvpFeature
         var valid = lb != null && lb->IsPvP && lb->BarUnits != 0;
         gauge = valid ? Math.Clamp(lb->CurrentUnits / (float)(lb->BarUnits * Math.Max(1, (int)lb->BarCount)), 0, 1) : 0;
         gaugeTimer.Observe(combat.Now, job, gauge, valid);
-        if (submittedLb is { } sent)
+        if (submittedLb is { } sent && combat.Now - sent.Time > PvpLimitBreak.ConfirmationMs)
         {
-            if (combat.Now - sent.Time > PvpLimitBreak.ConfirmationMs)
-            {
-                runLog.Record(PvpLevel.Warning, "极限技", $"{Name(sent.Action)} 未确认生效，未计入统计");
-                submittedLb = null;
-            }
-            else if (valid && gauge + 0.05f < sent.Gauge || Remaining(sent.Action) > 0) ConfirmLimit(sent.Action);
+            runLog.Record(PvpLevel.Warning, "极限技", $"{Name(sent.Action)} 未确认生效，未计入统计");
+            submittedLb = null;
         }
         for (var i = watched.Count - 1; i >= 0; i--)
         {
@@ -444,17 +440,17 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private void ConfirmLimit(uint action)
+    private void ConfirmLimit(PvpEvent hit)
     {
-        if (submittedLb is not { } sent || sent.Action != action) return;
-        submittedLb = null;
+        if (PvpLimitBreak.Confirm(ref submittedLb, character, hit) is not { } sent) return;
+        var action = sent.Action;
         var lb = Config.Limit;
         sessionFires++;
         lb.Uses++;
         sessionAffected += sent.Hits;
         lb.Affected += sent.Hits;
         runLog.Record(PvpLevel.Info, "极限技", $"{Name(action)} 已生效，预计覆盖 {sent.Hits} 名敌人");
-        if (sent.Hits > 0 && sent.Target != character) watched.Add((sent.Time + 5000, sent.Target));
+        if (sent.Hits > 0 && sent.Target != character) watched.Add((hit.Time + 5000, sent.Target));
         if (lb.Chat) Plugin.Chat.Print($"[Keita PvP] 已释放 {Name(action)}，预计覆盖 {sent.Hits} 名敌人。");
         if (lb.Sound) UIGlobals.PlayChatSoundEffect((uint)lb.SoundId);
         Plugin.Config.Save();

@@ -11,7 +11,7 @@ namespace KeitaToolbox;
 
 internal enum PvpPage
 {
-    Overview, Marks, Targets, Survival, Finish, Machinist, Limit, Rotation, Assist, Radar, Focus, Battlefield, Experimental,
+    Overview, Marks, Targets, Survival, Finish, Machinist, Limit, Rotation, Assist, Radar, Focus, Battlefield, Experimental, General,
 }
 
 internal sealed unsafe partial class PvpFeature
@@ -28,7 +28,8 @@ internal sealed unsafe partial class PvpFeature
         Converters = [new StringEnumConverter()],
     };
     private static readonly string[] PageNames =
-        ["总览", "标记预警", "选敌集火", "生存反制", "职业斩杀", "机工连招", "极限技", "职业循环", "技能协同", "雷达地图", "焦点监控", "战场工具", "实验模块"];
+        ["总览", "标记预警", "选敌集火", "生存反制", "职业斩杀", "机工连招", "极限技",
+            "职业循环", "技能协同", "雷达地图", "焦点监控", "战场工具", "实验模块", "全局设置"];
     private static readonly string[] OrderNames =
         ["体型最大", "体型最小", "体力最高", "体力最低", "血量比例最高", "血量比例最低", "体力上限最高", "体力上限最低",
          "最近", "最远", "治疗职业", "防护职业", "输出职业", "集火人数最多"];

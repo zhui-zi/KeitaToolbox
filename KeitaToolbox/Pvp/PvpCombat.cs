@@ -156,6 +156,14 @@ internal sealed partial class PvpCombat
         Self = new();
     }
 
+    internal void ObserveZantetsuken(PvpEvent hit)
+    {
+        // Delayed damage repeats the action ID with a zero source sequence.
+        if (hit is { Primary: true, Action: 29537 } && hit.SourceSequence != 0 &&
+            Units.TryGetValue(hit.Caster, out var caster) && caster.Player && caster.Enemy && caster.Job == 34)
+            LastSamuraiLb[hit.Caster] = hit.Time;
+    }
+
     internal void ObserveOwn(PvpEvent hit)
     {
         if (!hit.Primary || hit.Caster != Self.Id) return;

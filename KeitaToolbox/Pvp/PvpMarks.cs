@@ -67,7 +67,7 @@ public sealed class PvpMarkSettings
         ApproachSpeed = PvpSettings.Clamp(ApproachSpeed, 0.5f, 12, 1.5f);
         RearSpeed = PvpSettings.Clamp(RearSpeed, 1, 20, 5);
         ClusterSlot = Math.Clamp(ClusterSlot, 0, 16);
-        ClusterRange = Math.Clamp(ClusterRange, 1, 60);
+        ClusterRange = Math.Clamp(ClusterRange, 1, PvpMarks.ReleaseRange);
         ClusterRadius = PvpSettings.Clamp(ClusterRadius, 1, 20, 5);
         MaxHeight = PvpSettings.Clamp(MaxHeight, 0, 30, 3);
         Minimum = Math.Clamp(Minimum, 1, 48);
@@ -111,6 +111,9 @@ internal sealed class PvpAlertGate
 
 internal sealed class PvpMarks
 {
+    internal const int ApplyRange = 30;
+    internal const int ReleaseRange = 40;
+    private const int ZantetsukenWindowMs = 5000;
     internal static readonly string[] Commands =
     [
         "attack1", "attack2", "attack3", "attack4", "attack5", "bind1", "bind2", "bind3", "stop1", "stop2",
@@ -126,41 +129,56 @@ internal sealed class PvpMarks
     private readonly List<PvpUnit> samurai = new(8), incoming = new(8), wounded = new(24);
 
     internal void Plan(PvpUnit self, IReadOnlyList<PvpUnit> players, PvpMarkSettings options,
-        ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned, uint clusterTarget = 0)
+        ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned, uint clusterTarget = 0, Vector2 cameraForward = default,
+        IReadOnlyDictionary<uint, long>? lastSamuraiLb = null, long now = 0)
     {
         Dancers = Knights = Rear = default;
         samurai.Clear();
         incoming.Clear();
         wounded.Clear();
         Array.Clear(Desired);
-        var forward = self.Forward;
+        uint attack3 = 0, attack4 = 0;
         foreach (var unit in players)
         {
             if (!unit.Player || !unit.Enemy || !unit.Available || unit.Id == self.Id) continue;
             var distance = unit.SpatialDistance;
             if (distance <= options.RearRange && unit.Approach >= options.RearSpeed &&
-                Vector2.Dot(forward, unit.Xz - self.Xz) < 0)
+                Vector2.Dot(cameraForward, unit.Xz - self.Xz) < 0)
                 Rear.Include(distance);
-            if (distance > 30) continue;
-            var approach = unit.Job is 38 or 32 && unit.Approach >= options.ApproachSpeed;
+            if (!float.IsFinite(distance) || distance > ReleaseRange) continue;
+            var approach = distance <= ApplyRange && unit.Job is 38 or 32 && unit.Approach >= options.ApproachSpeed;
             if (approach)
             {
                 if (unit.Job == 38) Dancers.Include(distance);
                 else Knights.Include(distance);
             }
-            if (unit.Id == clusterTarget || HasForeignMark(unit.Id, actual, owned)) continue;
-            if (options.Chiten && unit.Chiten)
+            if (HasForeignMark(unit.Id, actual, owned)) continue;
+            if (unit.Id == clusterTarget)
             {
-                samurai.Add(unit);
+                if (Free(options.ClusterSlot, actual, owned)) Desired[options.ClusterSlot] = clusterTarget;
                 continue;
             }
+            if (options.Chiten && unit.Job == 34)
+            {
+                // A confirmed release can precede Chiten's removal and the sign acknowledgement.
+                var released = lastSamuraiLb != null && lastSamuraiLb.TryGetValue(unit.Id, out var at) &&
+                    now - at is >= 0 and < ZantetsukenWindowMs;
+                if (released && actual[8] == unit.Id) { attack3 = unit.Id; continue; }
+                if (released && actual[9] == unit.Id) { attack4 = unit.Id; continue; }
+                if (unit.Chiten)
+                {
+                    if (!released && distance <= ApplyRange) samurai.Add(unit);
+                    continue;
+                }
+                if (owned[2] == unit.Id || owned[3] == unit.Id) continue;
+            }
+            if (distance > ApplyRange) continue;
             if (options.Incoming && approach) incoming.Add(unit);
             if (options.Wounded && unit.Job != 0 && !PvpJobs.Tank(unit.Job) && unit.Hp * 2L < unit.MaxHp)
                 wounded.Add(unit);
         }
-        if (clusterTarget != 0 && !HasForeignMark(clusterTarget, actual, owned) &&
-            Free(options.ClusterSlot, actual, owned))
-            Desired[options.ClusterSlot] = clusterTarget;
+        Promote(attack3, 2, 3, actual, owned);
+        Promote(attack4, 3, 2, actual, owned);
 
         static int ByDistance(PvpUnit a, PvpUnit b) => a.SpatialDistance.CompareTo(b.SpatialDistance) is var order &&
             order != 0 ? order : a.Id.CompareTo(b.Id);
@@ -177,6 +195,32 @@ internal sealed class PvpMarks
 
     private static bool Free(int slot, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
         => actual[slot] == 0 || actual[slot] == owned[slot];
+
+    private void Promote(uint id, int preferred, int alternate, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
+    {
+        if (id == 0) return;
+        var first = Desired[preferred] == 0 && Free(preferred, actual, owned);
+        var second = Desired[alternate] == 0 && Free(alternate, actual, owned);
+        if (first && (!second || actual[preferred] == 0 || actual[alternate] != 0)) Desired[preferred] = id;
+        else if (second) Desired[alternate] = id;
+    }
+
+    internal static void UpdateLocal(Span<uint> current, ReadOnlySpan<uint> desired,
+        IReadOnlyDictionary<uint, PvpUnit> units)
+    {
+        for (var i = 0; i < current.Length; i++)
+        {
+            var id = current[i];
+            if (desired[i] != 0 || id != 0 && (desired.Contains(id) || ShouldClear(units, id)))
+                current[i] = desired[i];
+        }
+    }
+
+    internal static bool BeyondRange(float distance) => float.IsFinite(distance) && distance > ReleaseRange;
+
+    internal static bool ShouldClear(IReadOnlyDictionary<uint, PvpUnit> units, uint id)
+        => units.TryGetValue(id, out var unit) && unit.Player &&
+           (unit.Dead || unit.Enemy && BeyondRange(unit.SpatialDistance));
 
     private static bool HasForeignMark(uint id, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
     {
@@ -202,12 +246,16 @@ internal sealed class PvpMarks
         for (var i = 0; i < limit; i++)
         {
             if (Desired.AsSpan().Contains(candidates[i].Id)) continue;
+            var chosen = -1;
             foreach (var slot in slots)
-                if (Desired[slot] == 0 && Free(slot, actual, owned))
-                {
-                    Desired[slot] = candidates[i].Id;
-                    break;
-                }
+            {
+                if (Desired[slot] != 0 || !Free(slot, actual, owned)) continue;
+                if (chosen < 0) chosen = slot;
+                if (actual[slot] != 0) continue;
+                chosen = slot;
+                break;
+            }
+            if (chosen >= 0) Desired[chosen] = candidates[i].Id;
         }
     }
 }
@@ -257,24 +305,33 @@ internal sealed class PvpMarkLedger
 
     internal void Defer(int slot, long now) => retryAfter[slot] = now + 1500;
 
-    internal int Next(ReadOnlySpan<uint> actual, ReadOnlySpan<uint> desired, long now)
+    internal int StopSource(int slot, uint target)
     {
+        if (target == 0 || slot is not (2 or 3)) return -1;
+        return Owned[8] == target ? 8 : Owned[9] == target ? 9 : -1;
+    }
+
+    internal int Next(ReadOnlySpan<uint> actual, ReadOnlySpan<uint> desired, long now,
+        IReadOnlyDictionary<uint, PvpUnit> units)
+    {
+        // Convert an existing sign before reusing either slot or clearing another target.
+        for (var i = 2; i <= 3; i++)
+            if (StopSource(i, desired[i]) >= 0 && CanChange(i, actual, desired, now, units)) return i;
         ReadOnlySpan<int> order = [8, 9, 5, 6, 7, 4, 14, 15, 16, 0, 1, 2, 3, 10, 11, 12, 13];
         foreach (var i in order)
-        {
-            if (now < retryAfter[i] || pending[i] != 0 || actual[i] == desired[i]) continue;
-            if (actual[i] != 0 && actual[i] != Owned[i]) continue;
-            if (desired[i] != 0 && pending.AsSpan().Contains(desired[i])) continue;
-            if (desired[i] != 0 && actual.Contains(desired[i]))
-            {
-                var other = actual.IndexOf(desired[i]);
-                if (Owned[other] == desired[i] && pending[other] == 0 && now >= retryAfter[other])
-                    return other;
-                continue;
-            }
-            return i;
-        }
+            if (CanChange(i, actual, desired, now, units)) return i;
         return -1;
+    }
+
+    private bool CanChange(int i, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> desired, long now,
+        IReadOnlyDictionary<uint, PvpUnit> units)
+    {
+        if (now < retryAfter[i] || pending[i] != 0 || actual[i] == desired[i]) return false;
+        if (actual[i] != 0 && (actual[i] != Owned[i] || pending.AsSpan().Contains(actual[i]))) return false;
+        if (desired[i] == 0) return PvpMarks.ShouldClear(units, actual[i]);
+        if (pending.AsSpan().Contains(desired[i])) return false;
+        var other = actual.IndexOf(desired[i]);
+        return other < 0 || Owned[other] == desired[i] && pending[other] == 0 && now >= retryAfter[other];
     }
 
     internal void Reset()

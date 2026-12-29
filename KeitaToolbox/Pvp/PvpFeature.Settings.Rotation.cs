@@ -18,11 +18,12 @@ internal sealed unsafe partial class PvpFeature
     {
         var l = Config.Limit;
         GroupPicker("LimitGroup", ref limitGroup, "职业规则", "通用筛选", "方向优化", "统计与预设");
-        Toggle("按职业规则自动释放极限技", ref l.Enabled);
-        Hint("单独开启的斩铁剑、星遁天诛、魔弹射手优先，由它们各自的斩杀条件负责。以下规则只管理通用极限技。");
         if (limitGroup == 1) { DrawLimitFilters(l); return; }
         if (limitGroup == 2) { DrawLimitDirection(l); return; }
         if (limitGroup == 3) { DrawLimitStats(l); return; }
+        Section("通用极限技   ·   所有职业共用");
+        Toggle("按职业规则自动释放极限技", ref l.Enabled);
+        Hint("单独开启的斩铁剑、星遁天诛、魔弹射手优先，由它们各自的斩杀条件负责。以下规则只管理通用极限技。");
         Section("职业规则");
         JobPicker("编辑职业", ref ruleJob, true);
         var global = ruleJob == uint.MaxValue;
@@ -117,15 +118,20 @@ internal sealed unsafe partial class PvpFeature
 
     private void DrawLimitStats(PvpLbSettings l)
     {
-        Section("提示、统计与预设共享");
-        Toggle("显示极限技面板", ref l.Hud);
-        Toggle("锁定极限技面板位置", ref l.Locked);
+        Section("极限技面板");
+        Toggle("显示释放与倒地统计", ref l.Hud);
+        Toggle("显示预计充能时间", ref Config.Display.Timer);
+        if (Config.Display.Timer) Hint("先显示职业基础时间，再按最近 12 秒内观测到的极限槽增长速度估算。");
+        if (l.Hud || Config.Display.Timer) Toggle("锁定面板位置", ref l.Locked);
+        else Hint("开启上面任一项即可显示面板。");
+        Section("释放提示与统计");
         Toggle("释放后在本地聊天栏提示", ref l.Chat);
         Toggle("释放后播放提示音", ref l.Sound);
         if (l.Sound) Integer("游戏提示音编号", ref l.SoundId, 1, 16);
         ImGui.TextUnformatted($"累计释放 {l.Uses} 次    预计覆盖 {l.Affected} 人    目标随后倒地 {l.Defeated} 次");
-        Hint("目标随后倒地统计主目标在释放后 5 秒内的倒地情况，无法确定击杀归属。");
+        Hint("收到游戏的技能生效记录后才提示并计数。主目标在释放后 5 秒内倒地会计入统计，无法确定击杀归属。");
         DrawStatActions(l);
+        Section("预设共享");
         if (ImGui.Button("导出规则"))
         {
             ImGui.SetClipboardText(JsonConvert.SerializeObject(l.Rules, RuleFormat));
@@ -147,6 +153,7 @@ internal sealed unsafe partial class PvpFeature
         if (rotationGroup == 2) { DrawRotationMode(r); return; }
         RotationSelector();
         Hint("自动模式按选敌策略寻找目标。手动模式对你选中的目标执行循环。教学模式显示建议，不自动出手。");
+        Hint("关闭循环后，独立开启的生存、斩杀、极限技和机工连招仍会运行。");
         Choice("群攻策略", ref r.Aoe, ["只用单体", "以目标为中心", "允许全部范围技能"]);
         if (ImGui.BeginTable("RotationQuick", ImGui.GetContentRegionAvail().X >= 480 * scale ? 2 : 1,
             ImGuiTableFlags.SizingStretchSame))

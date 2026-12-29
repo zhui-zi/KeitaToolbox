@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using Control = FFXIVClientStructs.FFXIV.Client.Game.Control.Control;
 
 namespace KeitaToolbox;
 
@@ -59,31 +60,40 @@ internal sealed unsafe partial class PvpFeature
         return true;
     }
 
+    private static Vector2 CameraForward()
+    {
+        var control = Control.Instance();
+        return control == null ? Vector2.Zero : PvpGeometry.CameraForward(control->ViewProjectionMatrix);
+    }
+
     private void UpdateMarks(bool alive)
     {
         var options = Config.Marks;
         var now = combat.Now;
         cleanupUntil = 0;
         if (!options.Cluster || now >= clusterUntil ||
-            !combat.Units.TryGetValue(clusterTarget, out var unit) || !unit.Enemy || !unit.Available)
+            !combat.Units.TryGetValue(clusterTarget, out var unit) || !unit.Enemy || !unit.Available ||
+            PvpMarks.BeyondRange(unit.SpatialDistance))
             clusterTarget = 0;
-        if (!options.Active && clusterTarget == 0 && !markLedger.HasWork)
+        if (!options.Active && !options.Cluster && !markLedger.HasWork)
         {
             Array.Clear(local);
             return;
         }
         var readable = ReadMarks(now);
-        if (!alive)
+        if (alive)
+        {
+            marks.Plan(combat.Self, combat.Enemies, options, options.LocalOnly ? local : actual,
+                options.LocalOnly ? local : markLedger.Owned, clusterTarget, CameraForward(), combat.LastSamuraiLb, now);
+        }
+        var desired = alive ? marks.Desired : emptyMarks;
+        if (options.LocalOnly) PvpMarks.UpdateLocal(local, desired, combat.Units);
+        else
         {
             Array.Clear(local);
-            if (readable) ApplyMarks(emptyMarks, now);
-            return;
+            if (readable && alive) ApplyMarks(desired, now);
         }
-        if (options.LocalOnly) marks.Plan(combat.Self, combat.Enemies, options, local, local, clusterTarget);
-        else marks.Plan(combat.Self, combat.Enemies, options, actual, markLedger.Owned, clusterTarget);
-        if (options.LocalOnly) marks.Desired.CopyTo(local, 0);
-        else Array.Clear(local);
-        if (readable) ApplyMarks(options.LocalOnly ? emptyMarks : marks.Desired, now);
+        if (!alive) return;
         spoken.Clear();
         commands.Clear();
         Notify(options.Dancer, dancerAlert, marks.Dancers, "舞者", 1);
@@ -104,16 +114,22 @@ internal sealed unsafe partial class PvpFeature
         if (PvpAlert.ValidCommand(command) && commands.Add(command)) TreasureForecastFeature.SendGameChatCommand(command);
     }
 
+    private static bool CanClearSign(IPlayerCharacter actor)
+        => actor.IsDead || Plugin.ObjectTable.LocalPlayer is { Address: not 0 } player &&
+            PvpMarks.BeyondRange(Vector3.Distance(player.Position, actor.Position)) && IsEnemy(actor);
+
     private void ApplyMarks(uint[] desired, long now)
     {
-        if (now < nextMark || !Plugin.ClientState.IsPvPExcludingDen || InTransition || matchEnded) return;
-        var slot = markLedger.Next(actual, desired, now);
+        if (!Plugin.ClientState.IsPvPExcludingDen || InTransition || matchEnded) return;
+        var slot = markLedger.Next(actual, desired, now, combat.Units);
         if (slot < 0) return;
         var id = desired[slot];
-        if (id != 0 && actual.AsSpan().Contains(id)) id = 0;
+        var source = markLedger.StopSource(slot, id);
+        if (now < nextMark && source < 0) return;
         var target = id == 0 ? actual[slot] : id;
         if (Plugin.ObjectTable.SearchById(target) is not IPlayerCharacter { Address: not 0 } actor ||
-            !actor.IsTargetable || id != 0 && (actor.IsDead || !IsEnemy(actor)))
+            actor.EntityId != target || !actor.IsTargetable ||
+            (id == 0 ? !CanClearSign(actor) : actor.IsDead || !IsEnemy(actor)))
         {
             markLedger.Defer(slot, now);
             return;
@@ -124,7 +140,10 @@ internal sealed unsafe partial class PvpFeature
         try
         {
             if (changed) Plugin.Targets.Target = actor;
-            if (Plugin.Targets.Target?.EntityId != target) return;
+            if (Plugin.Targets.Target?.EntityId != target || !ReadMarks(now) ||
+                (source >= 0 && markLedger.Owned[source] != target) ||
+                markLedger.Next(actual, desired, now, combat.Units) != slot ||
+                (id == 0 && (actual[slot] != target || !CanClearSign(actor)))) return;
             var operation = id == 0 ? "off" : PvpMarks.Commands[slot];
             if (TreasureForecastFeature.SendGameChatCommand($"/mk {operation} <t>", nativeOnly: true))
             {
@@ -149,7 +168,7 @@ internal sealed unsafe partial class PvpFeature
             return;
         }
         var result = PvpGeometry.Cluster(combat.Enemies, opt.ClusterRange, opt.ClusterRadius, opt.MaxHeight,
-            opt.Minimum, static u => u.Player);
+            opt.Minimum, static u => u.Player, center: static u => u.SpatialDistance <= PvpMarks.ReleaseRange);
         if (result.Target == null)
         {
             if (opt.Feedback) Print("没有达到集火人数的敌群。");
@@ -158,7 +177,7 @@ internal sealed unsafe partial class PvpFeature
         clusterTarget = result.Target.Id;
         clusterUntil = combat.Now + 10000;
         if (opt.SelectCluster) Select(result.Target);
-        if (opt.Feedback) Print($"集火中心附近有 {result.Count} 人。已设为优先标记，保留 10 秒。");
+        if (opt.Feedback) Print($"集火中心附近有 {result.Count} 人。该编号优先用于集火 10 秒。");
     }
 
     private void CleanupMarks(long now)
@@ -168,20 +187,20 @@ internal sealed unsafe partial class PvpFeature
         {
             cleanupUntil = now + 6500;
             ResetEvents();
-            Array.Clear(local);
         }
-        if (now < cleanupUntil && markLedger.HasWork && ReadMarks(now))
-            ApplyMarks(emptyMarks, now);
         if (now < cleanupUntil && fields.HasWork) UpdateFields(now, false);
-        if (!markLedger.HasWork && !fields.HasWork || now >= cleanupUntil) Reset(false);
+        if (!fields.HasWork || now >= cleanupUntil) Reset(false);
     }
 
-    private void ResetMarks()
+    private void ResetMarks(bool forgetTargets)
     {
-        markLedger.Reset();
+        if (forgetTargets)
+        {
+            markLedger.Reset();
+            Array.Clear(local);
+        }
         fields.Reset();
         Array.Clear(actual);
-        Array.Clear(local);
         Array.Clear(marks.Desired);
         dancerAlert.Reset();
         knightAlert.Reset();

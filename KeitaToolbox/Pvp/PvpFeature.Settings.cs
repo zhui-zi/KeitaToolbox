@@ -10,7 +10,7 @@ namespace KeitaToolbox;
 internal sealed unsafe partial class PvpFeature
 {
     private float scale = 1;
-    private bool edited;
+    private bool edited, scrollToTop;
     private readonly Dictionary<string, string> inputs = [];
     private uint rotationJob, ruleJob, defenseJob;
     private int finishGroup = -1, rotationGroup, targetGroup, survivalGroup, limitGroup, assistGroup;
@@ -67,6 +67,11 @@ internal sealed unsafe partial class PvpFeature
             {
                 if (visible)
                 {
+                    if (scrollToTop)
+                    {
+                        ImGui.SetScrollY(0);
+                        scrollToTop = false;
+                    }
                     ImGui.PushItemWidth(MathF.Max(100, MathF.Min(300 * scale, ImGui.GetContentRegionAvail().X * 0.5f)));
                     try
                     {
@@ -79,12 +84,7 @@ internal sealed unsafe partial class PvpFeature
                             case PvpPage.Finish: DrawFinishSettings(); break;
                             case PvpPage.Machinist:
                                 if (machinist == null) Hint("机工连招不可用。");
-                                else
-                                {
-                                    if (cfg.Finish.Marksman || cfg.Finish.Eagle)
-                                        Hint("已在「职业斩杀」接管的锐眼或魔弹不会在此重复触发。");
-                                    machinist.DrawSettings();
-                                }
+                                else machinist.DrawSettings();
                                 break;
                             case PvpPage.Limit: DrawLimitSettings(); break;
                             case PvpPage.Rotation: DrawRotationSettings(); break;
@@ -97,6 +97,7 @@ internal sealed unsafe partial class PvpFeature
                                 battlefield(scale);
                                 break;
                             case PvpPage.Experimental: DrawExperimentalSettings(); break;
+                            case PvpPage.General: DrawGeneralSettings(); break;
                         }
                         ImGui.Dummy(new Vector2(0, 12 * scale));
                     }
@@ -122,8 +123,8 @@ internal sealed unsafe partial class PvpFeature
     {
         var width = ImGui.GetContentRegionAvail().X;
         var minimum = MathF.Max(95 * scale, ImGui.CalcTextSize("标记预警").X + 16 * scale);
-        var columns = width >= 6 * minimum ? 6 : width >= 4 * minimum ? 4 : 3;
         var gap = 5f * scale;
+        var columns = width + gap >= 7 * (minimum + gap) ? 7 : width >= 5 * minimum ? 5 : width >= 4 * minimum ? 4 : 3;
         var item = new Vector2(MathF.Floor((width - gap * (columns - 1)) / columns), 31 * scale);
         var accent = Accent;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap));
@@ -193,12 +194,13 @@ internal sealed unsafe partial class PvpFeature
             PvpPage.Survival => c.Survival.Active,
             PvpPage.Finish => c.Finish.Active || c.Finish.DrawSmite,
             PvpPage.Machinist => Plugin.Config.MachinistTrigger.Enabled,
-            PvpPage.Limit => c.Limit.Enabled || c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior),
+            PvpPage.Limit => c.Limit.Enabled || c.Limit.Hud || d.Timer ||
+                c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior),
             PvpPage.Rotation => c.Rotation.Mode != PvpRunMode.Off,
             PvpPage.Assist => c.Assist.Aoe || c.Assist.Sync,
             PvpPage.Radar => d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons,
             PvpPage.Focus => d.Focus || d.Custom,
-            PvpPage.Battlefield => d.Timer || d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor,
+            PvpPage.Battlefield => d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor,
             PvpPage.Experimental => c.Experimental.Active,
             _ => false,
         };
@@ -407,48 +409,120 @@ internal sealed unsafe partial class PvpFeature
             Hint("未启用自动启动。进入对局后需要手动启动循环。");
     }
 
+    private bool StatusGroup(string name)
+    {
+        Section(name);
+        var width = ImGui.GetContentRegionAvail().X;
+        var minimum = ImGui.CalcTextSize("半血以下非坦克  已开").X + 35 * scale;
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(10 * scale, ImGui.GetStyle().CellPadding.Y));
+        var visible = ImGui.BeginTable(name, width >= 3 * minimum ? 3 : width >= 2 * minimum ? 2 : 1,
+            ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.PadOuterX);
+        ImGui.PopStyleVar();
+        return visible;
+    }
+
+    private void StatusLink(string label, bool enabled, PvpPage target, int group = 0, string? status = null)
+    {
+        ImGui.TableNextColumn();
+        var p = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        if (ImGui.Selectable(label, false, ImGuiSelectableFlags.None, new Vector2(width, 0)))
+        {
+            switch (target)
+            {
+                case PvpPage.Targets: targetGroup = group; break;
+                case PvpPage.Survival: survivalGroup = group; break;
+                case PvpPage.Finish: finishGroup = group; break;
+                case PvpPage.Limit: limitGroup = group; break;
+                case PvpPage.Rotation: rotationGroup = group; break;
+                case PvpPage.Assist: assistGroup = group; break;
+                case PvpPage.Radar: radarGroup = group; break;
+            }
+            SelectPage(target);
+            scrollToTop = true;
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip($"前往「{PageNames[(int)target]}」");
+        status ??= enabled ? "已开" : "已关";
+        var style = ImGui.GetStyle();
+        var color = enabled ? good : Vector4.Lerp(style.Colors[(int)ImGuiCol.TextDisabled], style.Colors[(int)ImGuiCol.Text], 0.3f);
+        ImGui.GetWindowDrawList().AddText(p + new Vector2(width - ImGui.CalcTextSize(status).X - 5 * scale, 0),
+            ImGui.GetColorU32(color), status);
+    }
+
     private void DrawOverview()
     {
         var c = Config;
         if (conflicts.Length != 0)
-        {
             Plugin.DrawColoredWrapped(warning, $"同时加载了 {conflicts}。请避免重复开启同一技能、标记或雷达。");
-            Toggle("检测到其他 PvP 战斗插件时暂停工具箱的 PvP 功能", ref c.PauseWithOtherPlugins);
-        }
         if (eventError || eventErrors != 0) Plugin.DrawColoredWrapped(warning, "技能事件读取异常，部分反制和同步可能延迟或不可用。");
         if (inputError) Plugin.DrawColoredWrapped(warning, "手动技能辅助未加载。选向与队友检查仅对工具箱出手生效。");
-        Section("常用开关");
-        if (ImGui.BeginTable("Quick", ImGui.GetContentRegionAvail().X > 510 * scale ? 3 : 2,
-            ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.PadOuterX))
+        Hint("点击功能进入对应设置。暂停时仍显示保存的开关状态。");
+        var m = c.Marks;
+        if (StatusGroup(m.LocalOnly ? "标记与选敌   ·   标记仅自己可见" : "标记与选敌   ·   标记队伍可见"))
         {
-            Grid("地天武士", ref c.Marks.Chiten);
-            Grid("舞者与黑骑接近", ref c.Marks.Incoming);
-            Grid("半血以下非坦克", ref c.Marks.Wounded);
-            Grid("自动选敌", ref c.Targets.Enabled);
-            Grid("自动防御", ref c.Survival.Guard);
-            Grid("自动净化", ref c.Survival.Purify);
-            Grid("自动自愈", ref c.Survival.Recuperate);
-            Grid("自动猛击", ref c.Finish.Smite);
-            Grid("自动极限技", ref c.Limit.Enabled);
-            Grid("场景雷达", ref c.Display.Radar);
-            Grid("小地图雷达", ref c.Display.Mini.Enabled);
-            Grid("多焦点", ref c.Display.Focus);
+            StatusLink("地天武士", m.Chiten, PvpPage.Marks);
+            StatusLink("舞者与黑骑", m.Incoming, PvpPage.Marks);
+            StatusLink("半血以下非坦克", m.Wounded, PvpPage.Marks);
+            StatusLink("语音与宏", m.Rear.Enabled || m.Dancer.Enabled || m.Knight.Enabled, PvpPage.Marks);
+            StatusLink("独立选敌", c.Targets.Enabled, PvpPage.Targets);
+            StatusLink("敌群集火", m.Cluster, PvpPage.Targets, 2);
             ImGui.EndTable();
         }
-        Toggle("仅自己可见的标记", ref c.Marks.LocalOnly);
-        Hint(c.Marks.LocalOnly ? "标记只在场景中绘制。语音和自定义宏仍按各自开关执行。" :
-            "启用标记后会使用游戏的目标标记，队友也能看到。语音和宏可在「标记预警」单独设置。");
-        Section("职业循环");
-        RotationSelector();
-        Hint("关闭循环后，独立开启的生存、斩杀、极限技和机工连招仍会运行。教学模式只提示技能。");
-        Section("运行信息");
+        var s = c.Survival;
+        if (StatusGroup("生存反制"))
+        {
+            StatusLink("自动防御", s.Guard, PvpPage.Survival);
+            StatusLink("自动冲刺", s.Sprint, PvpPage.Survival);
+            StatusLink("自动净化", s.Purify, PvpPage.Survival, 1);
+            StatusLink("自动自愈", s.Recuperate, PvpPage.Survival, 2);
+            StatusLink("军用圣灵药", s.Elixir, PvpPage.Survival, 2);
+            StatusLink("职业减伤", s.Defensives, PvpPage.Survival, 5);
+            StatusLink("崩破护盾", s.Shields, PvpPage.Survival, 3);
+            StatusLink("骑士卫护", s.Guardian, PvpPage.Survival, 3);
+            StatusLink("黑魔反制", s.Counter, PvpPage.Survival, 4);
+            ImGui.EndTable();
+        }
+        var f = c.Finish;
+        if (StatusGroup("职业与技能"))
+        {
+            StatusLink("职业循环", c.Rotation.Mode != PvpRunMode.Off, PvpPage.Rotation, status: ModeName(c.Rotation.Mode));
+            StatusLink("通用极限技", c.Limit.Enabled, PvpPage.Limit);
+            StatusLink("机工连招", Plugin.Config.MachinistTrigger.Enabled, PvpPage.Machinist);
+            StatusLink("斩铁剑", f.Samurai != PvpSamurai.Off, PvpPage.Finish,
+                status: f.Samurai switch { PvpSamurai.Single => "单斩", PvpSamurai.Multi => "多斩", _ => "已关" });
+            StatusLink("星遁天诛", f.Ninja, PvpPage.Finish, 1);
+            StatusLink("完人", f.Reaper, PvpPage.Finish, 2);
+            StatusLink("猛击", f.Smite, PvpPage.Finish, 3);
+            StatusLink("锐眼追击", f.Eagle, PvpPage.Finish, 4);
+            StatusLink("魔弹射手", f.Marksman, PvpPage.Finish, 4);
+            StatusLink("群攻选点", c.Assist.Aoe, PvpPage.Assist);
+            StatusLink("队友同步", c.Assist.Sync, PvpPage.Assist, 1);
+            StatusLink("极限技面板", c.Limit.Hud || c.Display.Timer, PvpPage.Limit, 3);
+            ImGui.EndTable();
+        }
+        var d = c.Display;
+        if (StatusGroup("雷达与显示"))
+        {
+            StatusLink("场景雷达", d.Radar, PvpPage.Radar);
+            StatusLink("大地图雷达", d.Map.Enabled, PvpPage.Radar, 1);
+            StatusLink("小地图雷达", d.Mini.Enabled, PvpPage.Radar, 2);
+            StatusLink("目标连线", d.Watch, PvpPage.Radar);
+            StatusLink("多焦点", d.Focus, PvpPage.Focus);
+            StatusLink("独立地图图标", d.MapIcons, PvpPage.Radar, 1);
+            ImGui.EndTable();
+        }
         if (detail.Length > 0) Plugin.DrawWrapped(detail);
         if (markStatus.Length > 0) Hint(markStatus);
-        if (conflicts.Length == 0) Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins);
+        if (ImGui.SmallButton("运行记录")) showLog = true;
+    }
+
+    private void DrawGeneralSettings()
+    {
+        var c = Config;
+        Section("全局运行与诊断");
+        Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins);
         Toggle("逐帧扫描", ref c.FastScan);
         Toggle("记录技能请求到 Dalamud 日志", ref c.Log);
-        ImGui.SameLine();
-        if (ImGui.SmallButton("运行记录")) showLog = true;
         Hint("绿点表示该类功能已开启，黄点表示暂停或待启动。输入 /ktb pvp help 查看命令。");
         Hint("木人练习仅在狼狱停船场选中对战木人时运行。");
         DrawProfiles();

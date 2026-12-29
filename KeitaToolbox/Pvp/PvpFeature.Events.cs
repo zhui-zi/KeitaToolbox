@@ -106,7 +106,8 @@ internal sealed unsafe partial class PvpFeature
         var sync = cfg.Assist;
         var watchPackets = (inPvp || training) && (experimentalPacketGate.HasPending ||
             NeedCombat && cfg.Experimental.Packet is { Enabled: true, UseForAutomation: true });
-        var watchCombat = inPvp && (s.Guard || s.Recuperate || s.Purify || s.Guardian || sync.Sync || MachinistActive ||
+        var watchCombat = inPvp && (submittedLb != null || cfg.Marks.Chiten || s.Guard || s.Recuperate ||
+            s.Purify || s.Guardian || sync.Sync || MachinistActive ||
             cfg.Display.Monitor || cfg.Display.Dancer || cfg.Limit.Enabled || cfg.Finish.Active || sync.Aoe ||
             combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline);
         if (!watchCombat && !watchPackets)
@@ -145,7 +146,7 @@ internal sealed unsafe partial class PvpFeature
                 if (matched) RecordAcceptedAction(confirmed, experimentalPacketGate.AnimationLockUntil);
                 else if (!watchCombat || experimentalPacketGate.IsActionInFlight(hit.Action, hit.Time)) continue;
                 if (MachinistActive) machinist?.ObserveEffect(hit.Action, hit.Target, hit.Time);
-                ConfirmLimit(hit.Action);
+                ConfirmLimit(hit);
                 if (Shape(hit.Action).Id == 0) continue;
                 runLog.Record(PvpLevel.Trace, "战斗", $"{Name(hit.Action)} ({hit.Action}) 已生效");
                 combat.ObserveOwn(hit);
@@ -161,7 +162,7 @@ internal sealed unsafe partial class PvpFeature
             {
                 if (hit.Primary)
                 {
-                    if (hit.Action == 29537) combat.LastSamuraiLb[actor.Id] = hit.Time;
+                    combat.ObserveZantetsuken(hit);
                     if (cfg.Display.Cooldowns.ContainsKey(hit.Action) || hit.Action == 29432)
                         observedSkills[(actor.Id, hit.Action)] = hit.Time;
                 }

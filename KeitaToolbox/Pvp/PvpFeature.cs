@@ -67,6 +67,9 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (machinist != null) machinist.SubmitAction = null;
         Plugin.DutyState.DutyCompleted -= Ended;
         Plugin.PluginInterface.UiBuilder.Draw -= Draw;
+        foreach (var glyph in jobGlyphs.Values) glyph?.Dispose();
+        jobGlyphs.Clear();
+        loadingGlyphs.Clear();
         bar.Remove();
         DisposeExperimental();
         ReleaseIpc();
@@ -91,7 +94,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         combat.Reset();
         ResetEvents();
         ResetActions();
-        ResetMarks();
+        ResetMarks(zone || matchEnded);
         ResetDisplay(zone);
         ownedTarget = recommendation = recommendationTarget = 0;
         nextScan = nextAction = nextSelect = combatEndedAt = 0;
@@ -218,7 +221,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             return;
         }
 
-        var scan = NeedCombat || experimentalPacketGate.HasPending || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
+        var scan = NeedCombat || submittedLb != null || experimentalPacketGate.HasPending || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
                    r.ShowControl || r.ShowNext || r.ShowCooldown || r.ShowTimeline || r.TintDisabled || markLedger.HasWork ||
                    fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite || cfg.Experimental.Dancer.Enabled;
         if (!scan)
@@ -369,6 +372,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (used == pool.Count) pool.Add(new());
         var unit = pool[used++];
         unit.Id = actor.EntityId;
+        unit.ObjectIndex = actor.ObjectIndex;
         unit.Job = actor.ClassJob.RowId;
         unit.World = actor is IPlayerCharacter pc ? pc.HomeWorld.RowId : 0;
         unit.Npc = npc;
@@ -387,7 +391,8 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         unit.Rotation = actor.Rotation;
         unit.Height = actor.Position.Y - player.Position.Y;
         unit.Distance = Vector2.Distance(unit.Xz, new Vector2(player.Position.X, player.Position.Z));
-        unit.Hp = actor.IsDead ? 0 : (int)actor.CurrentHp;
+        unit.Dead = actor.IsDead;
+        unit.Hp = unit.Dead ? 0 : (int)actor.CurrentHp;
         unit.MaxHp = (int)actor.MaxHp;
         unit.Mp = actor.CurrentMp;
         unit.MaxMp = actor.MaxMp;

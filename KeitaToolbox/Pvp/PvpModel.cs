@@ -35,6 +35,7 @@ internal readonly record struct PvpStatus(uint Id, uint Source, float Seconds, i
 internal sealed class PvpUnit
 {
     internal uint Id { get; set; }
+    internal ushort ObjectIndex { get; set; }
     internal uint Job { get; set; }
     internal uint World { get; set; }
     internal uint Target { get; set; }
@@ -47,7 +48,7 @@ internal sealed class PvpUnit
     internal int MaxHp { get; set; }
     internal int Shield { get; set; }
     internal int Pressure { get; set; }
-    internal int Team { get; set; }
+    internal int Team { get; set; } = -1;
     internal string Name = string.Empty;
     internal Vector3 Position { get; set; }
     internal float Radius { get; set; }
@@ -62,6 +63,7 @@ internal sealed class PvpUnit
     internal bool Alliance { get; set; }
     internal bool Friend { get; set; }
     internal bool Targetable { get; set; } = true;
+    internal bool Dead { get; set; }
     internal bool InView { get; set; } = true;
     internal int MarkSlot { get; set; } = -1;
     internal bool Blocked { get; set; }
@@ -70,7 +72,7 @@ internal sealed class PvpUnit
     internal MchEffects Effects = new();
     internal float Approach { get; set; }
     internal int LossPerSecond { get; set; }
-    internal bool Live => Id is not (0 or 0xE0000000) && Hp > 0 && MaxHp >= Hp;
+    internal bool Live => !Dead && Id is not (0 or 0xE0000000) && Hp > 0 && MaxHp >= Hp;
     internal bool Available => Live && Targetable;
     internal bool CanCover(uint localId) => Id != localId && !Enemy && Available && Party && SpatialDistance < 10;
     internal bool Player => Npc == 0;
@@ -83,6 +85,10 @@ internal sealed class PvpUnit
     internal bool Doomed => LossPerSecond > 0 && EffectiveHp * 1000L < LossPerSecond * 1200L;
     internal Vector2 Xz => new(Position.X, Position.Z);
     internal Vector2 Forward => new(MathF.Sin(Rotation), MathF.Cos(Rotation));
+
+    // Object slots can be reused between combat scans.
+    internal Vector3? ScenePosition(uint entityId, Vector3 current) =>
+        entityId == Id && float.IsFinite(current.LengthSquared()) ? current : null;
 
     internal bool Has(uint id, uint source = 0)
     {
@@ -157,6 +163,14 @@ internal sealed class PvpMotion
 
 internal static class PvpGeometry
 {
+    internal static Vector2 CameraForward(in Matrix4x4 viewProjection)
+    {
+        // Clip W grows along the camera's forward axis. Ignore pitch and translation.
+        var forward = new Vector2(viewProjection.M14, viewProjection.M34);
+        var length = forward.LengthSquared();
+        return float.IsFinite(length) && length > 0.000001f ? Vector2.Normalize(forward) : Vector2.Zero;
+    }
+
     internal static Vector2 EdgeDirection(Vector4 clip, Vector2 viewport)
     {
         // Normalization cancels the absolute perspective divisor, even on the camera plane.

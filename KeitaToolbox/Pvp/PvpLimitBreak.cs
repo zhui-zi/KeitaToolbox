@@ -200,6 +200,16 @@ internal static class PvpLimitBreak
 {
     internal const int ConfirmationMs = 2500;
 
+    internal static PvpActionSnapshot? Confirm(ref PvpActionSnapshot? pending, uint player, PvpEvent hit)
+    {
+        // A local recast can start even when the server rejects the action.
+        if (pending is not { Limit: true } sent || !hit.Primary || hit.Caster != player ||
+            hit.Action != sent.Action || hit.Time - sent.Time is < 0 or > ConfirmationMs ||
+            sent.Action == (uint)MchSkill.Marksman && hit.Target != sent.Target) return null;
+        pending = null;
+        return sent;
+    }
+
     internal static int Seconds(uint job) => job switch
     {
         19 => 135, 34 or 23 or 40 => 120, 32 or 33 or 42 => 105, 20 => 75,

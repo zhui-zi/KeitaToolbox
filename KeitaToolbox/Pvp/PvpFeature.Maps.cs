@@ -154,7 +154,7 @@ internal sealed unsafe partial class PvpFeature
                     continue;
                 var p = view.Transform(u.Xz - combat.Self.Xz);
                 if (p.X < view.Min.X || p.X > view.Max.X || p.Y < view.Min.Y || p.Y > view.Max.Y) continue;
-                var tint = u.Live ? ImGui.GetColorU32(u.Enemy ? Config.Display.EnemyColor : Config.Display.AllyColor)
+                var tint = u.Live ? ImGui.GetColorU32(Config.Display.RadarTint(combat.Duty, u))
                     : 0x88888888u;
                 var style = opt.Symbol(u, iconsOnly);
                 var jobIcon = style.Icon || (forceIcons || opt.Highlight.Contains(u.Job)) && u.Enemy;
@@ -163,9 +163,14 @@ internal sealed unsafe partial class PvpFeature
                 if (opt.Highlight.Contains(u.Job)) draw.AddCircle(p, height + 4, ImGui.GetColorU32(warning), 16, 2);
                 if (jobIcon)
                 {
-                    draw.AddCircleFilled(p, height + 1, tint);
-                    var classic = opt.SeparateGroups && u.Enemy ? opt.ClassicEnemy : opt.Classic;
-                    Icon(draw, p, (classic ? 62000u : 62100u) + u.Job, iconSize, u.Live ? 0xffffffff : 0x88888888);
+                    if (combat.Duty == PvpDuty.Frontline)
+                        DrawFrontlineJob(draw, p, u.Job, iconSize, u.Live ? u.Team : -1, tint);
+                    else
+                    {
+                        draw.AddCircleFilled(p, height + 1, tint);
+                        var classic = opt.SeparateGroups && u.Enemy ? opt.ClassicEnemy : opt.Classic;
+                        Icon(draw, p, (classic ? 62000u : 62100u) + u.Job, iconSize, u.Live ? 0xffffffff : 0x88888888);
+                    }
                     if (style.Dot && opt.SeparateGroups && !u.Enemy)
                         draw.AddCircleFilled(p + new Vector2(height, height), opt.Radius, tint);
                 }

@@ -147,6 +147,7 @@ internal sealed unsafe partial class PvpFeature
     {
         var d = Config.Display;
         GroupPicker("RadarGroup", ref radarGroup, "场景与连线", "大地图", "小地图");
+        DrawFrontlineLegend();
         if (radarGroup != 0)
         {
             DrawMapSettings(d, radarGroup == 2);
@@ -172,8 +173,8 @@ internal sealed unsafe partial class PvpFeature
             Integer("显示上限 · 0 不限制", ref d.Distance, 0, 150, "%d 米");
             Decimal("圆点半径", ref d.DotSize, 2, 24);
             Decimal("遮挡时不透明度", ref d.Occluded, 0.1f, 1, "%.2f");
-            Tint("敌方颜色", ref d.EnemyColor);
-            Tint("友方颜色", ref d.AllyColor);
+            Tint("默认敌方颜色", ref d.EnemyColor);
+            Tint("默认友方颜色", ref d.AllyColor);
         }
         Section("敌我目标连线");
         Toggle("显示目标关系", ref d.Watch);
@@ -193,12 +194,31 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
+    private void DrawFrontlineLegend()
+    {
+        var h = ImGui.GetFrameHeight();
+        var iconJob = PvpJobs.All.Contains(job) ? job : 31u;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextDisabled("纷争前线");
+        for (var i = 0; i < PvpObjectives.Names.Length; i++)
+        {
+            ImGui.SameLine(0, 14 * scale);
+            var p = ImGui.GetCursorScreenPos();
+            var tint = PvpDisplay.FrontlineTint(i, Vector4.One);
+            DrawFrontlineJob(ImGui.GetWindowDrawList(), p + new Vector2(h / 2), iconJob, h - 3, i, ImGui.GetColorU32(tint));
+            ImGui.Dummy(new Vector2(h));
+            ImGui.SameLine(0, 4 * scale);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(PvpObjectives.Names[i]);
+        }
+    }
+
     private void DrawMapSettings(PvpDisplay d, bool editMini)
     {
         var m = editMini ? d.Mini : d.Map;
         ImGui.PushID(editMini ? "mini" : "area");
         Toggle(editMini ? "启用小地图雷达" : "启用大地图雷达", ref m.Enabled);
-        if (!editMini) Toggle("大地图与水晶冲突地图显示敌方职业图标", ref d.MapIcons);
+        if (!editMini) Toggle("独立显示敌方职业图标（大地图与水晶冲突地图）", ref d.MapIcons);
         if (!editMini && d.MapIcons)
         {
             Toggle("倒地后保留灰色职业图标", ref d.MapDead);
@@ -220,7 +240,7 @@ internal sealed unsafe partial class PvpFeature
             Grid("血量百分比", ref m.HealthText);
             Grid(m.SeparateGroups ? "敌方姓名" : "姓名", ref m.Names);
             Grid(m.SeparateGroups ? "敌方职业图标" : "显示职业图标", ref m.JobIcons);
-            Grid("经典职业图标", ref m.Classic);
+            Grid("经典图标（前线外）", ref m.Classic);
             Grid("玩家加载范围", ref m.ShowRange);
             Grid("据点剩余分值或比例", ref m.Points);
             Grid("据点倒计时", ref m.Countdown);
@@ -229,7 +249,7 @@ internal sealed unsafe partial class PvpFeature
         Toggle("分别设置各类玩家的标记", ref m.SeparateGroups);
         if (m.SeparateGroups)
         {
-            Toggle("敌方使用经典图标", ref m.ClassicEnemy);
+            Toggle("敌方使用经典图标（纷争前线外）", ref m.ClassicEnemy);
             if (ImGui.BeginTable("GroupStyle", 4, ImGuiTableFlags.SizingStretchSame))
             {
                 MapGroup("小队成员", m.PartyStyle);
@@ -359,9 +379,9 @@ internal sealed unsafe partial class PvpFeature
             Toggle("纷争前线区分三个阵营", ref d.FollowTeam);
             if (d.FollowTeam)
             {
-                Tint("阵营一", ref d.TeamOne);
-                Tint("阵营二", ref d.TeamTwo);
-                Tint("阵营三", ref d.TeamThree);
+                Tint(PvpObjectives.Names[0], ref d.TeamOne);
+                Tint(PvpObjectives.Names[1], ref d.TeamTwo);
+                Tint(PvpObjectives.Names[2], ref d.TeamThree);
             }
             Hint("未识别阵营时使用场景雷达中的敌友颜色。");
         }
@@ -402,9 +422,7 @@ internal sealed unsafe partial class PvpFeature
     private void DrawBattleSettings()
     {
         var d = Config.Display;
-        Section("极限技与战场提示");
-        Toggle("显示自身极限技预计充能时间", ref d.Timer);
-        if (d.Timer) Hint("先显示职业基础时间，再按最近 12 秒内观测到的极限槽增长速度估算。");
+        Section("战场提示");
         Toggle("显示敌方龙骑冲天范围", ref d.Dragoon);
         Toggle("显示敌方舞者行列舞范围", ref d.Dancer);
         if (d.Dancer) Integer("行列舞范围", ref d.DancerRadius, 1, 30, "%d 米");

@@ -46,6 +46,27 @@ public sealed class PvpDisplay
     internal bool NeedsOutside => Radar && Outside || Focus && FocusOutside ||
         Map.Enabled && Map.Outside || Mini.Enabled && Mini.Outside;
 
+    internal Vector4 RadarTint(PvpDuty duty, PvpUnit unit)
+    {
+        var fallback = unit.Enemy ? EnemyColor : AllyColor;
+        return duty == PvpDuty.Frontline ? FrontlineTint(unit.Team, fallback) : fallback;
+    }
+
+    internal static Vector4 FrontlineTint(int battalion, Vector4 fallback) => battalion switch
+    {
+        0 => new(0.96f, 0.36f, 0.40f, 1),
+        1 => new(0.98f, 0.77f, 0.27f, 1),
+        2 => new(0.27f, 0.65f, 0.96f, 1),
+        _ => fallback,
+    };
+
+    internal Vector4 MarkerTint(PvpDuty duty, PvpUnit unit)
+    {
+        var fallback = unit.Enemy ? EnemyColor : AllyColor;
+        if (!FollowTeam || duty != PvpDuty.Frontline) return fallback;
+        return unit.Team switch { 0 => TeamOne, 1 => TeamTwo, 2 => TeamThree, _ => fallback };
+    }
+
     internal void Normalize()
     {
         SelfWidth = PvpSettings.Clamp(SelfWidth, 1, 12, 4);
@@ -127,6 +148,49 @@ public sealed class PvpMapGroup
 }
 
 internal readonly record struct PvpMapSymbol(bool Dot, bool Icon, bool Name);
+
+internal static class PvpJobGlyph
+{
+    // Journal icons number classes and jobs separately.
+    internal static uint Icon(uint job) => job switch
+    {
+        >= 1 and <= 7 => 62300 + job,
+        26 => 62308,
+        29 => 62309,
+        >= 8 and <= 18 => 62300 + job + 2,
+        >= 19 and <= 25 => 62400 + job - 18,
+        27 or 28 => 62400 + job - 19,
+        >= 30 and <= 42 => 62400 + job - 20,
+        _ => 0,
+    };
+
+    internal const int Tiles = 4;
+
+    internal static byte[] Atlas(byte[] bgra, int width)
+    {
+        // Keep the white strokes and the original alpha falloff. The fourth tile accepts a custom tint.
+        var pixels = new byte[bgra.Length * Tiles];
+        var stride = width * 4;
+        for (var tile = 0; tile < Tiles; tile++)
+        {
+            var tint = PvpDisplay.FrontlineTint(tile, Vector4.One);
+            for (var i = 0; i < bgra.Length; i += 4)
+            {
+                var offset = (i / stride * Tiles + tile) * stride + i % stride;
+                // Gold has almost no blue. A white stroke raises this channel to 255.
+                var white = MathF.Max(0, (bgra[i] - 32) / 223f);
+                // A darker outer glow keeps the edge visible on parchment maps.
+                var brightness = tile == 3 ? 255 : (255 + bgra[i + 3]) * 0.5f;
+                var color = Vector4.Lerp(tint, Vector4.One, white) * brightness;
+                pixels[offset] = (byte)MathF.Round(color.X);
+                pixels[offset + 1] = (byte)MathF.Round(color.Y);
+                pixels[offset + 2] = (byte)MathF.Round(color.Z);
+                pixels[offset + 3] = bgra[i + 3];
+            }
+        }
+        return pixels;
+    }
+}
 
 [Serializable]
 public sealed class PvpRadarSettings

@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
+using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using Lumina.Data.Files;
 using Control = FFXIVClientStructs.FFXIV.Client.Game.Control.Control;
 using NativeObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
@@ -14,6 +16,8 @@ namespace KeitaToolbox;
 internal sealed unsafe partial class PvpFeature
 {
     private readonly List<PvpFocus> focuses = new(4);
+    private readonly Dictionary<GameIconLookup, Task<TexFile>> loadingGlyphs = [];
+    private readonly Dictionary<GameIconLookup, IDalamudTextureWrap?> jobGlyphs = [];
     private uint lastNativeFocus;
     private long nextDrawError, nextRefocus;
     private static readonly Vector4 warning = new(1, 0.68f, 0.25f, 1);
@@ -98,12 +102,13 @@ internal sealed unsafe partial class PvpFeature
             if (Plugin.GameGui.GameUiHidden) return;
             if (showLog) DrawRunLog();
             if (!active || InTransition || matchEnded || Config.Paused || cleanupUntil != 0 ||
-                Plugin.ClientState.TerritoryType != territory || Plugin.ObjectTable.LocalPlayer?.EntityId != character ||
+                Plugin.ClientState.TerritoryType != territory || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player ||
+                player.EntityId != character ||
                 Environment.TickCount64 - combat.Now > 1500) return;
             var d = Config.Display;
             if (inPvp || d.NeedsOutside)
             {
-                DrawWorld(d);
+                DrawWorld(d, player.Position);
                 DrawMaps(d);
                 if (d.Focus && d.FocusPanel && (inPvp || d.FocusOutside) && focuses.Count > 0) DrawFocus(d);
             }
@@ -163,16 +168,47 @@ internal sealed unsafe partial class PvpFeature
         draw.AddRectFilled(left, left + new Vector2(width * Math.Clamp(progress, 0, 1), height), color, 2);
     }
 
-    private Vector4 TeamTint(PvpUnit actor, PvpDisplay d)
+    private IDalamudTextureWrap? JobGlyph(uint job, float size)
     {
-        if (!d.FollowTeam || combat.Duty != PvpDuty.Frontline) return actor.Enemy ? d.EnemyColor : d.AllyColor;
-        return actor.Team switch
+        var icon = PvpJobGlyph.Icon(job);
+        if (icon == 0) return null;
+        var key = new GameIconLookup(icon, hiRes: size > 32);
+        if (jobGlyphs.TryGetValue(key, out var texture)) return texture;
+        try
         {
-            1 or 6 or 9 => d.TeamOne,
-            2 or 7 or 10 => d.TeamTwo,
-            3 or 8 or 11 => d.TeamThree,
-            _ => actor.Enemy ? d.EnemyColor : d.AllyColor,
-        };
+            if (!loadingGlyphs.TryGetValue(key, out var source))
+            {
+                if (!Plugin.TextureProvider.TryGetIconPath(key, out var path)) return jobGlyphs[key] = null;
+                loadingGlyphs[key] = source = Plugin.Data.GetFileAsync<TexFile>(path, default);
+            }
+            if (!source.IsCompleted) return null;
+            loadingGlyphs.Remove(key);
+            var file = source.GetAwaiter().GetResult();
+            if (file == null || file.Header.Width is 0 or > 256 || file.Header.Height is 0 or > 256 ||
+                file.ImageData.Length != file.Header.Width * file.Header.Height * 4) return jobGlyphs[key] = null;
+            var specs = RawImageSpecification.Rgba32(file.Header.Width * PvpJobGlyph.Tiles, file.Header.Height);
+            var atlas = PvpJobGlyph.Atlas(file.ImageData, file.Header.Width);
+            return jobGlyphs[key] = Plugin.TextureProvider.CreateFromRaw(specs, atlas, $"PvP radar job {job}");
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "Could not prepare PvP job icon {Job}.", job);
+            return jobGlyphs[key] = null;
+        }
+    }
+
+    private void DrawFrontlineJob(ImDrawListPtr draw, Vector2 p, uint job, float size, int team, uint tint)
+    {
+        if (JobGlyph(job, size) is not { } glyph)
+        {
+            draw.AddCircle(p, size * 0.28f, tint, 0, 1.5f);
+            return;
+        }
+        var tile = team is >= 0 and < 3 ? team : 3;
+        var half = new Vector2(size * 0.56f);
+        const float step = 1f / PvpJobGlyph.Tiles;
+        draw.AddImage(glyph.Handle, p - half, p + half, new Vector2(tile * step, 0),
+            new Vector2((tile + 1) * step, 1), tile == 3 ? tint : tint | 0x00ffffffu);
     }
 
     private static void Edge(ImDrawListPtr draw, Vector3 position, float size, uint color)
@@ -192,7 +228,21 @@ internal sealed unsafe partial class PvpFeature
         draw.AddTriangleFilled(tip, tail + normal, tail - normal, color);
     }
 
-    private void DrawWorld(PvpDisplay d)
+    private static (IPlayerCharacter Actor, Vector3 Position)? ScenePlayer(PvpUnit unit)
+    {
+        if (Plugin.ObjectTable[unit.ObjectIndex] is not IPlayerCharacter { Address: not 0 } actor ||
+            unit.ScenePosition(actor.EntityId, actor.Position) is not { } position) return null;
+        return (actor, position);
+    }
+
+    private int FocusMarkerIndex(uint id)
+    {
+        for (var i = 0; i < focuses.Count; i++)
+            if (focuses[i].Id == id && focuses[i].Marker) return i;
+        return -1;
+    }
+
+    private void DrawWorld(PvpDisplay d, Vector3 selfPosition)
     {
         var draw = ImGui.GetBackgroundDrawList();
         var radar = d.Radar && (inPvp || d.Outside);
@@ -200,7 +250,7 @@ internal sealed unsafe partial class PvpFeature
         var custom = inPvp && d.Custom;
         var head = d.Focus && d.FocusHead && (inPvp || d.FocusOutside);
         if (inPvp && Config.Finish.DrawSmite && combat.Self.Has(4488))
-            Circle(draw, combat.Self.Position, Config.Finish.SmiteRange, ImGui.GetColorU32(warning));
+            Circle(draw, selfPosition, Config.Finish.SmiteRange, ImGui.GetColorU32(warning));
         if (!radar && !watch && !custom && !head && !(inPvp && (d.Dancer || d.DancerWarning || d.Dragoon ||
             Config.Marks.LocalOnly))) return;
         if (radar && d.Signs) ReadMarks(combat.Now);
@@ -231,35 +281,38 @@ internal sealed unsafe partial class PvpFeature
             }
         }
         var offset = Vector3.UnitY;
-        var here = Project(combat.Self.Position + offset, out var self);
+        var self = Vector2.Zero;
+        var here = watch && (d.LinesSelf || d.LinesTarget) && Project(selfPosition + offset, out self);
         var h = ImGui.GetTextLineHeight();
         var dancerDistance = float.MaxValue;
         foreach (var u in combat.Units.Values)
         {
             if (u.Id == character || !u.Player || !u.Live) continue;
-            var focus = head ? focuses.FindIndex(x => x.Id == u.Id && x.Marker) : -1;
+            var focus = head ? FocusMarkerIndex(u.Id) : -1;
             var marked = inPvp ? Array.IndexOf(local, u.Id) : -1;
             var show = radar && (!d.EnemyOnly || u.Enemy) && (d.Distance <= 0 || u.Distance <= d.Distance);
-            var color = u.Enemy ? d.EnemyColor : d.AllyColor;
-            var primary = ImGui.GetColorU32(color);
+            if (ScenePlayer(u) is not { } player) continue;
+            var position = player.Position;
             if (inPvp && u.Enemy)
             {
                 if (d.Dragoon && u.Job == 22 && u.Has(3180))
-                    Circle(draw, u.Position, 10, ImGui.GetColorU32(danger), 3);
+                    Circle(draw, position, 10, ImGui.GetColorU32(danger), 3);
                 if (u.Job == 38)
                 {
                     if (d.Dancer && (u.Cast == 29432 || observedSkills.TryGetValue((u.Id, 29432), out var at) &&
-                        combat.Now - at < 3000)) Circle(draw, u.Position, d.DancerRadius, ImGui.GetColorU32(warning), 3);
+                        combat.Now - at < 3000)) Circle(draw, position, d.DancerRadius, ImGui.GetColorU32(warning), 3);
                     if (d.DancerWarning && u.Distance <= d.WarningRange)
                         dancerDistance = MathF.Min(dancerDistance, u.Distance);
                 }
             }
-            if (custom && d.Feet) Circle(draw, u.Position, d.FeetRadius,
-                ImGui.GetColorU32(d.FeetFollow ? TeamTint(u, d) : d.FootColor));
-            if (!Project(u.Position + offset, out var p))
+            if (!show && !watch && !custom && focus < 0 && marked < 0) continue;
+            if (custom && d.Feet) Circle(draw, position, d.FeetRadius,
+                ImGui.GetColorU32(d.FeetFollow ? d.MarkerTint(combat.Duty, u) : d.FootColor));
+            var center = position + offset;
+            if (!Project(center, out var p))
             {
                 if (show && d.Edges || focus >= 0 || marked >= 0)
-                    Edge(draw, u.Position + offset, d.DotSize, focus >= 0 ? ImGui.GetColorU32(d.FocusColor) : primary);
+                    Edge(draw, center, d.DotSize, ImGui.GetColorU32(focus >= 0 ? d.FocusColor : d.RadarTint(combat.Duty, u)));
                 continue;
             }
             if (watch)
@@ -273,20 +326,27 @@ internal sealed unsafe partial class PvpFeature
                     draw.AddLine(self, p, ImGui.GetColorU32(d.TargetColor), d.TargetWidth);
                 if (d.LinesParty && !u.Enemy && (u.Party || u.Alliance) &&
                     combat.Units.TryGetValue(u.Target, out var enemy) && enemy.Enemy && enemy.Live &&
-                    Project(enemy.Position + offset, out var dest))
+                    (enemy.Player ? ScenePlayer(enemy)?.Position : enemy.Position) is { } target &&
+                    Project(target + offset, out var dest))
                     draw.AddLine(p, dest, ImGui.GetColorU32(d.PartyColor), d.PartyWidth);
             }
             var label = p - new Vector2(0, h * 1.6f);
             if (show)
             {
                 var opacity = d.Occluded < 1 && !Visible(u) ? d.Occluded : 1;
+                var color = d.RadarTint(combat.Duty, u);
                 color.W *= opacity;
-                primary = ImGui.GetColorU32(color);
+                var primary = ImGui.GetColorU32(color);
                 var white = ImGui.GetColorU32(new Vector4(1, 1, 1, opacity));
-                if (d.Dot || d.DotsOnly) draw.AddCircleFilled(p, d.DotSize, primary);
+                var frontlineJob = combat.Duty == PvpDuty.Frontline && d.Job && u.Job > 0;
+                if (d.DotsOnly || d.Dot && !frontlineJob) draw.AddCircleFilled(p, d.DotSize, primary);
                 if (!d.DotsOnly)
                 {
-                    if (d.Job && u.Job > 0) Icon(draw, p, 62100 + u.Job, h * 1.35f, white);
+                    if (d.Job && u.Job > 0)
+                    {
+                        if (frontlineJob) DrawFrontlineJob(draw, p, u.Job, h * 1.35f, u.Team, primary);
+                        else Icon(draw, p, 62100 + u.Job, h * 1.35f, white);
+                    }
                     if (d.Names) { Caption(draw, label, white, u.Name); label.Y -= h; }
                     if (d.Signs && Array.IndexOf(actual, u.Id) is var i && i >= 0)
                     { Caption(draw, label, primary, PvpMarks.Names[i]); label.Y -= h; }
@@ -306,7 +366,7 @@ internal sealed unsafe partial class PvpFeature
                     var title = (rule.Label + " " + (rule.Job ? PvpJobs.Name(u.Job) : "") + " " +
                         (rule.Player ? u.Name : "")).Trim();
                     var where = rule.Overhead ? label : p + new Vector2(0, h);
-                    var tint = ImGui.GetColorU32(rule.TeamColor ? TeamTint(u, d) : rule.Color);
+                    var tint = ImGui.GetColorU32(rule.TeamColor ? d.MarkerTint(combat.Duty, u) : rule.Color);
                     if (title.Length != 0) Caption(draw, where, tint, title, rule.Size);
                     else draw.AddCircleFilled(where, 8 * rule.Size, tint);
                     if (rule.Overhead) label.Y -= h * rule.Size;
@@ -322,7 +382,7 @@ internal sealed unsafe partial class PvpFeature
             }
             if (focus >= 0)
             {
-                DrawFocusMarker(draw, d, u, focus, label, h);
+                DrawFocusMarker(draw, d, u, player.Actor, position, focus, label, h);
             }
         }
         if (dancerDistance < float.MaxValue)
@@ -333,22 +393,20 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private void DrawFocusMarker(ImDrawListPtr draw, PvpDisplay d, PvpUnit u, int index, Vector2 label, float h)
+    private void DrawFocusMarker(ImDrawListPtr draw, PvpDisplay d, PvpUnit u, IPlayerCharacter actor,
+        Vector3 position, int index, Vector2 label, float h)
     {
         var radius = d.FocusSize * (d.FocusPulse ? 1 + 0.12f * MathF.Sin(combat.Now / 185f) : 1);
-        if (Plugin.ObjectTable.SearchById(u.Id) is IPlayerCharacter { Address: not 0 } actor)
+        var obj = (NativeObject*)actor.Address;
+        var point = position + Vector3.UnitY * obj->GetHeight();
+        if (d.FocusAnchor)
         {
-            var obj = (NativeObject*)actor.Address;
-            var point = u.Position + Vector3.UnitY * obj->GetHeight();
-            if (d.FocusAnchor)
-            {
-                FFXIVClientStructs.FFXIV.Common.Math.Vector3 anchor = point;
-                if (obj->GetNamePlateWorldPosition(&anchor) != null) point = anchor;
-            }
-            var offset = (point - u.Position) * d.HeadHeight + Vector3.UnitY * d.FocusHeadOffset;
-            if (offset.LengthSquared() <= 64 && Project(u.Position + offset, out var plate))
-                label = new(plate.X, MathF.Min(plate.Y - 1.3f * h, label.Y));
+            FFXIVClientStructs.FFXIV.Common.Math.Vector3 anchor = point;
+            if (obj->GetNamePlateWorldPosition(&anchor) != null) point = anchor;
         }
+        var offset = (point - position) * d.HeadHeight + Vector3.UnitY * d.FocusHeadOffset;
+        if (offset.LengthSquared() <= 64 && Project(position + offset, out var plate))
+            label = new(plate.X, MathF.Min(plate.Y - 1.3f * h, label.Y));
         var pos = label - new Vector2(0, radius - d.FocusOffset);
         var tint = ImGui.GetColorU32(d.FocusColor);
         var x = new Vector2(radius, 0);

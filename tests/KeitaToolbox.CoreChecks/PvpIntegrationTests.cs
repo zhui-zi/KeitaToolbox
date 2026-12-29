@@ -9,6 +9,41 @@ namespace KeitaToolbox.CoreChecks;
 public sealed class PvpIntegrationTests
 {
     [TestMethod]
+    public void LimitBreakNeedsAnOwnEffectAndOnlyCountsOncePerRequest()
+    {
+        var move = new PvpIntent(29415, Actor(2), "魔弹射手", Limit: true).Snapshot(1000);
+        PvpActionSnapshot? pending = move;
+        var hit = new PvpEvent(1, 2, 29415, 1146, SourceSequence: 42);
+        foreach (var unrelated in new[] { hit with { Caster = 3 }, hit with { Target = 4 },
+                     hit with { Action = 29402 }, hit with { Primary = false },
+                     hit with { Time = 999 }, hit with { Time = 3501 } })
+        {
+            Assert.IsNull(PvpLimitBreak.Confirm(ref pending, 1, unrelated));
+            Assert.AreEqual(move, pending);
+        }
+        Assert.AreEqual(move, PvpLimitBreak.Confirm(ref pending, 1, hit));
+        Assert.IsNull(PvpLimitBreak.Confirm(ref pending, 1, hit with { Time = 2480, SourceSequence = 0 }));
+        Assert.IsNull(pending);
+    }
+
+    [TestMethod]
+    public void FailedRequestsDoNotBorrowALaterLimitBreakEffect()
+    {
+        var move = new PvpIntent(29415, Actor(2), "魔弹射手", Limit: true);
+        var confirmed = 0;
+        var hit = new PvpEvent(1, 2, 29415, 39761);
+        foreach (var time in new[] { 11002, 11509, 12020, 14891, 39583 })
+        {
+            PvpActionSnapshot? pending = move.Snapshot(time);
+            if (PvpLimitBreak.Confirm(ref pending, 1, hit) != null) confirmed++;
+        }
+        Assert.AreEqual(1, confirmed);
+        PvpActionSnapshot? area = new PvpIntent(29097, Actor(2), "夜昏", Limit: true, Hits: 3).Snapshot(40000);
+        var result = PvpLimitBreak.Confirm(ref area, 1, new PvpEvent(1, 1, 29097, 40100));
+        Assert.AreEqual(3, result?.Hits);
+    }
+
+    [TestMethod]
     public void GaugeEstimateAdaptsToChargeRateAndResetsOnLossOrUnavailableData()
     {
         var timer = new PvpGaugeTimer();
