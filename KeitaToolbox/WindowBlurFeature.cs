@@ -140,11 +140,11 @@ internal sealed unsafe class WindowBlurFeature : IDisposable
                     renderer.ResetFault();
             });
 
-        Plugin.DrawHelp(
-            "采用与 MissFisher 类似的单次全屏 D3D11 ComputeShader 可分离高斯模糊管线：每帧仅模糊 1 次，零颗粒噪点、多窗口开销恒定，" +
-            "同时覆盖卫月自带窗口、WindowSystem 插件、裸 ImGui.Begin 插件以及弹窗/下拉菜单/二级菜单/提示框；" +
-            "仅在渲染阶段调整符合条件窗口自身的背景顶点透明度，绝不修改或污染卫月全局主题配置，关闭后立即释放全部显存。");
-        Plugin.DrawCommandHelp("/ktb blur", "/ktb blur on", "/ktb blur off", "/ktb blur settings");
+        Plugin.DrawCommandHelp(
+            "/ktb blur（切换模糊开关）",
+            "/ktb blur on（开启模糊）",
+            "/ktb blur off（关闭模糊）",
+            "/ktb blur settings（打开模糊设置）");
 
         DrawStatusBanner(settings);
         ImGui.Spacing();
