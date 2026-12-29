@@ -67,9 +67,8 @@ internal sealed unsafe partial class PvpFeature
     private int experimentalDancerStarts;
     private string experimentalDancerStop = "None";
 
-    private bool ExperimentalBlocked => experimentalDisposed || Config.Paused || matchEnded ||
-        scanFailures > 0 || experimentalFailures > 0 ||
-        Config.PauseWithOtherPlugins && conflicts.Length != 0;
+    private bool ExperimentalBlocked => experimentalDisposed || IsPaused || matchEnded ||
+        scanFailures > 0 || experimentalFailures > 0;
 
     private void UpdateExperimental(long now)
     {

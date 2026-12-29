@@ -11,6 +11,23 @@ public sealed class PvpMachinistTests
     private static readonly MchRequest Shot = new(2, Drill, 1000, Target.Hp, 0, ImpactMs(Drill));
 
     [TestMethod]
+    public void StandaloneMachinistHonorsPauseConflictsAndTeachingMode()
+    {
+        var settings = new PvpSettings();
+        Assert.IsTrue(settings.AllowsAutomation(hasConflict: false));
+        settings.Paused = true;
+        Assert.IsFalse(settings.AllowsAutomation(hasConflict: false));
+        settings.Paused = false;
+        settings.PauseWithOtherPlugins = true;
+        Assert.IsFalse(settings.AllowsAutomation(hasConflict: true));
+        Assert.IsTrue(settings.AllowsAutomation(hasConflict: false));
+        settings.Rotation.Mode = PvpRunMode.Teach;
+        Assert.IsFalse(settings.AllowsAutomation(hasConflict: false));
+        settings.Rotation.Mode = PvpRunMode.Manual;
+        Assert.IsTrue(settings.AllowsAutomation(hasConflict: false));
+    }
+
+    [TestMethod]
     public void ConfirmedActionMustMatchBothSkillAndTarget()
     {
         Assert.AreEqual(Shot, Shot.Observe((uint)Drill, 3, 1200));

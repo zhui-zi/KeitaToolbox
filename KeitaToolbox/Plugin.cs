@@ -69,6 +69,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private AdvancedToolsFeature? advancedToolsFeature;
     private MachinistTriggerFeature? machinistTriggerFeature;
     private PvpFeature? pvpFeature;
+    private long nextFallbackConflictCheck;
+    private bool fallbackPvpConflict;
     private MapGearsetFeature? mapGearsetFeature;
     private OccultPotFeature? occultPotFeature;
     private VoidAetherFeature? voidAetherFeature;
@@ -300,7 +302,7 @@ public sealed partial class Plugin : IDalamudPlugin
             advancedToolsFeature?.UpdateMouseTeleport();
             advancedToolsFeature?.UpdatePartyBuffs();
             if (pvpFeature != null) pvpFeature.Update();
-            else machinistTriggerFeature?.Update();
+            else UpdateStandaloneMachinist();
             verificationMonitorFeature?.Update();
             adventurerPlateFeature?.Update();
             floatingDockFeature?.Update();
@@ -311,6 +313,25 @@ public sealed partial class Plugin : IDalamudPlugin
         {
             Log.Error(ex, "A toolbox framework update failed.");
         }
+    }
+
+    private void UpdateStandaloneMachinist()
+    {
+        if (machinistTriggerFeature == null)
+            return;
+
+        var pvp = Config.Pvp;
+        var now = Environment.TickCount64;
+        if (pvp.PauseWithOtherPlugins && Config.MachinistTrigger.Enabled && now >= nextFallbackConflictCheck)
+        {
+            fallbackPvpConflict = PvpFeature.FindConflicts().Length != 0;
+            nextFallbackConflictCheck = now + 3000;
+        }
+
+        if (pvp.AllowsAutomation(fallbackPvpConflict))
+            machinistTriggerFeature.Update();
+        else
+            machinistTriggerFeature.Suspend(pvp.IsPaused(fallbackPvpConflict) ? "已暂停" : "教学模式");
     }
 
     private void OpenMachinistSettings()

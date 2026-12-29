@@ -22,6 +22,10 @@ public sealed class PvpSettings
     public PvpAssist Assist = new();
     public PvpExperimentalSettings Experimental = new();
 
+    internal bool IsPaused(bool hasConflict) => Paused || PauseWithOtherPlugins && hasConflict;
+
+    internal bool AllowsAutomation(bool hasConflict) => !IsPaused(hasConflict) && Rotation.Mode != PvpRunMode.Teach;
+
     internal static float Clamp(float value, float min, float max, float fallback)
         => float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
@@ -224,6 +228,9 @@ public sealed class PvpRotationSettings
     public Dictionary<uint, PvpJobOptions> Jobs = [];
     public bool ShowControl, ShowNext, ShowCooldown, ShowTimeline, Locked, HideIdle, ShowBar, Toast;
     public int Cycle;
+    internal bool NeedsDisplayScan => ShowControl || ShowNext || ShowCooldown || ShowTimeline || TintDisabled;
+    internal bool Active => Mode != PvpRunMode.Off || NeedsDisplayScan || ShowBar;
+
     internal PvpRunMode EffectiveMode(uint job, PvpDuty duty, bool training, bool inCombat, bool stopped) =>
         stopped || OnlyCombat && !inCombat || OnlyInDuty && (training || duty == PvpDuty.Other) ||
         !training && (Duties & duty) == 0 || Jobs.GetValueOrDefault(job)?.Disabled == true ? PvpRunMode.Off : Mode;

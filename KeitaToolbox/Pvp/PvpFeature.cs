@@ -115,6 +115,15 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         Plugin.Condition[ConditionFlag.WatchingCutscene] || Plugin.Condition[ConditionFlag.WatchingCutscene78] ||
         Plugin.Condition[ConditionFlag.RidingPillion] || Plugin.Condition[ConditionFlag.InFlight];
 
+    internal bool IsPaused => Config.IsPaused(conflicts.Length != 0);
+    internal bool IsRunning => active && actionable && !IsPaused;
+    private bool AllowsAutomation => Config.AllowsAutomation(conflicts.Length != 0);
+
+    internal static string FindConflicts() =>
+        string.Join("、", Plugin.PluginInterface.InstalledPlugins.Where(x => x.IsLoaded &&
+            x.InternalName is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or "RotationSolver" or "RotationSolverReborn")
+            .Select(x => x.Name));
+
     private bool MachinistActive => job == 31 && Plugin.Config.MachinistTrigger.Enabled;
     private bool NeedCombat => requests.Active || MachinistActive || Config.Targets.Enabled || Config.Finish.Active || Config.Limit.Enabled || ManualAim ||
         Config.Survival.Active || Config.Assist.Sync || Config.Assist.Aoe || Config.Rotation.Mode != PvpRunMode.Off;
@@ -163,9 +172,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (now >= nextPluginCheck)
         {
             nextPluginCheck = now + 3000;
-            conflicts = string.Join("、", Plugin.PluginInterface.InstalledPlugins.Where(x => x.IsLoaded &&
-                x.InternalName is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or "RotationSolver" or "RotationSolverReborn")
-                .Select(x => x.Name));
+            conflicts = FindConflicts();
             UpdateIpc();
         }
         if (InTransition || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player)
@@ -205,7 +212,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (r.StopCutscene && inPvp && watching && !inCutscene)
             stopped = true;
         inCutscene = watching;
-        var pause = cfg.Paused || cfg.PauseWithOtherPlugins && conflicts.Length > 0;
+        var pause = IsPaused;
         bar.Shown = r.ShowBar && (inPvp || training);
         if (bar.Shown) bar.Text = pause ? "PvP · 暂停" : "PvP · " + RotationStatus;
         if (matchEnded || pause || !inPvp && !training && !cfg.Display.NeedsOutside)
@@ -222,7 +229,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         }
 
         var scan = NeedCombat || submittedLb != null || experimentalPacketGate.HasPending || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
-                   r.ShowControl || r.ShowNext || r.ShowCooldown || r.ShowTimeline || r.TintDisabled || markLedger.HasWork ||
+                   r.NeedsDisplayScan || markLedger.HasWork ||
                    fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite || cfg.Experimental.Dancer.Enabled;
         if (!scan)
         {

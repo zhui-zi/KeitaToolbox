@@ -29,7 +29,7 @@ internal sealed unsafe partial class PvpFeature
         scale = uiScale;
         edited = false;
         var cfg = Config;
-        var paused = cfg.Paused || cfg.PauseWithOtherPlugins && conflicts.Length != 0;
+        var paused = IsPaused;
         ImGui.PushID("KtbPvp");
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6) * scale);
         var style = ImGui.GetStyle();
@@ -141,8 +141,7 @@ internal sealed unsafe partial class PvpFeature
             if (PageEnabled((PvpPage)i))
             {
                 var start = ImGui.GetItemRectMin();
-                var waiting = Config.Paused || Config.PauseWithOtherPlugins && conflicts.Length != 0 ||
-                    stopped && (PvpPage)i == PvpPage.Rotation;
+                var waiting = IsPaused || stopped && (PvpPage)i == PvpPage.Rotation;
                 ImGui.GetWindowDrawList().AddCircleFilled(start + new Vector2(8 * scale, 7 * scale),
                     2.6f * scale, ImGui.GetColorU32(waiting ? warning : good));
             }
@@ -183,6 +182,14 @@ internal sealed unsafe partial class PvpFeature
         ImGui.Spacing();
     }
 
+    internal static int CountEnabledPages()
+    {
+        var count = 0;
+        for (var i = 0; i < PageNames.Length; i++)
+            if (PageEnabled((PvpPage)i)) count++;
+        return count;
+    }
+
     private static bool PageEnabled(PvpPage p)
     {
         var c = Config;
@@ -196,11 +203,12 @@ internal sealed unsafe partial class PvpFeature
             PvpPage.Machinist => Plugin.Config.MachinistTrigger.Enabled,
             PvpPage.Limit => c.Limit.Enabled || c.Limit.Hud || d.Timer ||
                 c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior),
-            PvpPage.Rotation => c.Rotation.Mode != PvpRunMode.Off,
+            PvpPage.Rotation => c.Rotation.Active,
             PvpPage.Assist => c.Assist.Aoe || c.Assist.Sync,
             PvpPage.Radar => d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons,
             PvpPage.Focus => d.Focus || d.Custom,
-            PvpPage.Battlefield => d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor,
+            PvpPage.Battlefield => d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor ||
+                Plugin.Config.Features.FrontlineRemoteInteraction,
             PvpPage.Experimental => c.Experimental.Active,
             _ => false,
         };

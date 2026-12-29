@@ -101,7 +101,7 @@ internal sealed unsafe partial class PvpFeature
         {
             if (Plugin.GameGui.GameUiHidden) return;
             if (showLog) DrawRunLog();
-            if (!active || InTransition || matchEnded || Config.Paused || cleanupUntil != 0 ||
+            if (!active || InTransition || matchEnded || IsPaused || cleanupUntil != 0 ||
                 Plugin.ClientState.TerritoryType != territory || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player ||
                 player.EntityId != character ||
                 Environment.TickCount64 - combat.Now > 1500) return;

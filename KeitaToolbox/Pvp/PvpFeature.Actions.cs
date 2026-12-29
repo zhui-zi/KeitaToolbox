@@ -317,10 +317,10 @@ internal sealed unsafe partial class PvpFeature
     private PvpActionResult Submit(PvpIntent move, uint? requestId = null)
     {
         var manager = ActionManager.Instance();
-        if (manager == null || !actionable || matchEnded || Config.Rotation.Mode == PvpRunMode.Teach ||
+        if (manager == null || !actionable || matchEnded || !AllowsAutomation ||
             InTransition || Occupied || Plugin.ClientState.TerritoryType != territory ||
             Plugin.ObjectTable.LocalPlayer is not { IsDead: false, IsTargetable: true } me ||
-            me.EntityId != character || me.ClassJob.RowId != job || Config.Paused ||
+            me.EntityId != character || me.ClassJob.RowId != job ||
             !(Plugin.ClientState.IsPvPExcludingDen || training && combat.Enemies.Count == 1 &&
                 Plugin.Targets.Target?.EntityId == combat.Enemies[0].Id &&
                 (move.Target.Id == character || move.Target.Id == combat.Enemies[0].Id)) ||

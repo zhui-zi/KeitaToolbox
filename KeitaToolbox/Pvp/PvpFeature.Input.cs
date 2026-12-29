@@ -78,8 +78,7 @@ internal sealed unsafe partial class PvpFeature
     }
 
     private bool CanAssistInput(ActionManager* manager)
-        => active && actionable && !matchEnded && !Config.Paused && cleanupUntil == 0 &&
-           !(Config.PauseWithOtherPlugins && conflicts.Length != 0) && Config.Rotation.Mode != PvpRunMode.Teach &&
+        => active && actionable && !matchEnded && AllowsAutomation && cleanupUntil == 0 &&
            Environment.TickCount64 - combat.Now is >= 0 and <= 200 && !InTransition && !Occupied &&
            Plugin.ClientState.IsPvPExcludingDen && Plugin.ClientState.TerritoryType == territory &&
            manager != null && manager == ActionManager.Instance() &&

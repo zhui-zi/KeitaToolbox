@@ -162,7 +162,7 @@ internal sealed unsafe partial class PvpFeature
     private void RequestCluster()
     {
         var opt = Config.Marks;
-        if (!opt.Cluster || !active || !inPvp || !actionable || Config.Paused)
+        if (!opt.Cluster || !active || !inPvp || !actionable || IsPaused)
         {
             Print("请先开启集火标记，并在 PvP 对局中使用。");
             return;

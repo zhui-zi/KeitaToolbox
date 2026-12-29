@@ -36,6 +36,19 @@ internal sealed unsafe partial class PvpFeature
     private static readonly string[] ModeNames = ["关闭", "自动选敌", "手动选敌", "教学"];
     private static string ModeName(PvpRunMode mode) => ModeNames[(int)mode];
     internal void SelectPage(PvpPage value) => page = value;
+
+    internal void SelectCommandSettings(string? command)
+    {
+        if (command is "/ktb pvp target" or "/ktb pvp 集火")
+        {
+            targetGroup = command == "/ktb pvp target" ? 1 : 2;
+            SelectPage(PvpPage.Targets);
+        }
+        else
+            SelectPage(PvpPage.Overview);
+        scrollToTop = true;
+    }
+
     private static void Print(string text) => Plugin.Chat.Print("[Keita PvP] " + text);
 
     private void SetMode(PvpRunMode mode)
@@ -182,8 +195,7 @@ internal sealed unsafe partial class PvpFeature
     {
         var optimize = verb == "lbopt";
         var l = Config.Limit;
-        if (Config.Paused || matchEnded || Config.PauseWithOtherPlugins && conflicts.Length > 0 ||
-            Config.Rotation.Mode == PvpRunMode.Teach || !inPvp && !training || InTransition || Occupied ||
+        if (!AllowsAutomation || matchEnded || !inPvp && !training || InTransition || Occupied ||
             !optimize && (!actionable || combat.Mode is not (PvpRunMode.Auto or PvpRunMode.Manual)))
         { Print("请在可行动时使用。循环指令需要自动或手动模式，暂停和教学期间无法施放。"); return; }
         var ms = 1500;
@@ -221,7 +233,7 @@ internal sealed unsafe partial class PvpFeature
     private void QueueArea(string[] args, bool test)
     {
         var opt = Config.Assist;
-        if (!active || !actionable || Config.Paused || combat.Mode == PvpRunMode.Teach ||
+        if (!active || !actionable || !AllowsAutomation || combat.Mode == PvpRunMode.Teach ||
             args.Length < 2 || !uint.TryParse(args[1], out var id) || !IsAllowedAction(id) ||
             !test && (!opt.Aoe || !Shape(id).EnemyArea || !opt.AreaActions.ContainsKey(id)) ||
             test && (!opt.Sync || !Shape(id).Ground || !opt.Actions.Contains(id) && !opt.Mappings.ContainsValue(id)))
