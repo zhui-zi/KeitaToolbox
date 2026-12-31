@@ -144,7 +144,7 @@ internal static class SettingsNavigationPolicy
 
         // Character & Services
         new("char.map_gearset", SettingsPageId.CharacterAndServices, 0, "按地图自动切换装备套装", "进入指定地图后自动切换到对应的套装", null, "换装 套装 切职业 gearset map"),
-        new("char.portrait_sync", SettingsPageId.CharacterAndServices, 0, "肖像与装备套装同步", "自动同步即时肖像、投影模板与共用装备套装", null, "肖像 投影 幻化 portrait glamour gearset"),
+        new("char.portrait_sync", SettingsPageId.CharacterAndServices, 0, "肖像与装备套装同步", "按实际穿着更新当前套装的即时肖像", null, "自动更新肖像 投影 幻化 换装 全面同步 portrait glamour gearset"),
         new("char.plate_viewer", SettingsPageId.CharacterAndServices, 0, "冒险者铭牌查看器", "查看任意角色铭牌设计、肖像与资料并复制预设", "/ktb plate", "铭牌 肖像查看 plate adventurer"),
         new("void.gear_retainer", SettingsPageId.CharacterAndServices, 1, "虚空修理与传唤铃", "随时打开虚空修理工与虚空传唤铃", "/ktb repair", "虚空 修理 雇员 传唤铃 void", "/ktb bell"),
         new("void.storage_shop", SettingsPageId.CharacterAndServices, 1, "储物与商店服务", "快速打开部队储物柜与图莱尤拉 4 级双色宝石商店", "/ktb chest", "部队箱 储物柜 双色宝石 商店 void", "/ktb bicolor"),

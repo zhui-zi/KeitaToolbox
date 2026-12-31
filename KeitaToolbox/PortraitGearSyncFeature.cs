@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Agent;
 using Dalamud.Game.Agent.AgentArgTypes;
@@ -15,28 +14,11 @@ namespace KeitaToolbox;
 
 internal sealed unsafe class PortraitGearSyncFeature : IDisposable
 {
-    private const long GearsetSettleDelayMs = 600;
-    private const long RecommendedGearSettleDelayMs = 900;
-    private const long GlamourSettleDelayMs = 800;
-    private const int MaxDeferredAttempts = 20;
-
     private readonly Hook<RaptureGearsetModule.Delegates.UpdateGearset> updateGearsetHook;
-    private readonly Hook<DrawDataContainer.Delegates.HideHeadgear> hideHeadgearHook;
-    private readonly Hook<DrawDataContainer.Delegates.SetVisor> setVisorHook;
     private readonly Hook<RecommendEquipModule.Delegates.EquipRecommendedGear> equipRecommendedHook;
-
-    private bool pendingSync;
-    private bool saveGearsetFirst;
+    private readonly PortraitSyncPolicy sync = new();
     private bool internalGearsetUpdate;
-    private bool glamourReequipped;
-    private bool glamourApplicationPending;
-    private bool wasApplyingGlamourPlate;
-    private int deferredAttempts;
-    private int observedGlamourGearsetId = -1;
-    private int pendingGlamourGearsetId = -1;
-    private long executeAt;
-    private long blockPreviewUntil;
-    private long suppressVisibilityUntil;
+    private int suppressPreviewFor = -1;
 
     public PortraitGearSyncFeature()
     {
@@ -44,14 +26,6 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
             Plugin.Interop.HookFromAddress<RaptureGearsetModule.Delegates.UpdateGearset>(
                 (nint)RaptureGearsetModule.MemberFunctionPointers.UpdateGearset,
                 UpdateGearsetDetour);
-        hideHeadgearHook =
-            Plugin.Interop.HookFromAddress<DrawDataContainer.Delegates.HideHeadgear>(
-                (nint)DrawDataContainer.MemberFunctionPointers.HideHeadgear,
-                HideHeadgearDetour);
-        setVisorHook =
-            Plugin.Interop.HookFromAddress<DrawDataContainer.Delegates.SetVisor>(
-                (nint)DrawDataContainer.MemberFunctionPointers.SetVisor,
-                SetVisorDetour);
         equipRecommendedHook =
             Plugin.Interop.HookFromAddress<RecommendEquipModule.Delegates.EquipRecommendedGear>(
                 (nint)RecommendEquipModule.MemberFunctionPointers.EquipRecommendedGear,
@@ -63,8 +37,6 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
             OnBannerPreviewPreShow);
         Plugin.Framework.Update += OnFrameworkUpdate;
         updateGearsetHook.Enable();
-        hideHeadgearHook.Enable();
-        setVisorHook.Enable();
         equipRecommendedHook.Enable();
     }
 
@@ -76,583 +48,243 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
             AgentId.BannerPreview,
             OnBannerPreviewPreShow);
         equipRecommendedHook.Dispose();
-        setVisorHook.Dispose();
-        hideHeadgearHook.Dispose();
         updateGearsetHook.Dispose();
     }
 
     private int UpdateGearsetDetour(RaptureGearsetModule* module, int gearsetId)
     {
         var settings = Plugin.Config.Portrait;
-        var shouldSync =
-            Plugin.Config.Features.PortraitGearSync &&
-            !internalGearsetUpdate &&
-            gearsetId == module->CurrentGearsetIndex &&
-            (settings.ReequipLinkedGlamourPlate ||
-             settings.UpdatePortraitOnGearsetUpdate ||
-             settings.UpdateSharedPortraitsAfterGlamourPlate);
-
-        if (shouldSync)
-            BlockAutomaticPreview();
-
-        var result = updateGearsetHook.Original(module, gearsetId);
-        if (shouldSync)
-            ScheduleSync(saveFirst: false, GearsetSettleDelayMs);
-        return result;
-    }
-
-    private void HideHeadgearDetour(DrawDataContainer* container, uint unknown, bool hide)
-    {
-        hideHeadgearHook.Original(container, unknown, hide);
-        if (Plugin.Config.Features.PortraitGearSync &&
-            Plugin.Config.Portrait.SyncHeadgearChanges &&
-            Environment.TickCount64 > suppressVisibilityUntil &&
-            IsLocalPlayer(container))
+        if (!Plugin.Config.Features.PortraitGearSync || internalGearsetUpdate ||
+            module == null || gearsetId != module->CurrentGearsetIndex ||
+            (!settings.ReequipLinkedGlamourPlate && !settings.UpdatePortraitOnGearsetUpdate))
         {
-            ScheduleSync(saveFirst: true, GearsetSettleDelayMs);
+            return updateGearsetHook.Original(module, gearsetId);
         }
-    }
 
-    private void SetVisorDetour(DrawDataContainer* container, bool enabled)
-    {
-        setVisorHook.Original(container, enabled);
-        if (Plugin.Config.Features.PortraitGearSync &&
-            Plugin.Config.Portrait.SyncHeadgearChanges &&
-            Environment.TickCount64 > suppressVisibilityUntil &&
-            IsLocalPlayer(container))
+        var previous = suppressPreviewFor;
+        if (settings.UpdatePortraitOnGearsetUpdate)
+            suppressPreviewFor = gearsetId;
+        try
         {
-            ScheduleSync(saveFirst: true, GearsetSettleDelayMs);
+            var result = updateGearsetHook.Original(module, gearsetId);
+            if (result >= 0 && result != 255 && TryGetCurrent(module, out var target) &&
+                target.GearsetId == gearsetId)
+            {
+                sync.GearsetSaved(target, Environment.TickCount64);
+            }
+            return result;
+        }
+        finally
+        {
+            suppressPreviewFor = previous;
         }
     }
 
     private void EquipRecommendedGearDetour(RecommendEquipModule* module)
     {
-        equipRecommendedHook.Original(module);
-        if (Plugin.Config.Features.PortraitGearSync &&
-            Plugin.Config.Portrait.SyncRecommendedGear)
+        if (!Plugin.Config.Features.PortraitGearSync || !Plugin.Config.Portrait.SyncRecommendedGear ||
+            module->IsSetupForDifferentClassJob)
         {
-            ScheduleSync(saveFirst: true, RecommendedGearSettleDelayMs);
+            equipRecommendedHook.Original(module);
+            return;
         }
+
+        var gearsets = RaptureGearsetModule.Instance();
+        var syncRecommended = TryGetCurrent(gearsets, out var target);
+        equipRecommendedHook.Original(module);
+        if (syncRecommended && TryGetCurrent(gearsets, out var current) && current == target)
+            sync.RecommendedGearEquipped(target, Environment.TickCount64);
     }
 
     private void OnBannerPreviewPreShow(AgentEvent _, AgentArgs args)
     {
-        if (Plugin.Config.Features.PortraitGearSync &&
-            Environment.TickCount64 <= blockPreviewUntil)
-        {
-            blockPreviewUntil = 0;
+        if (suppressPreviewFor < 0)
+            return;
+
+        var module = RaptureGearsetModule.Instance();
+        if (module != null && module->CurrentGearsetIndex == suppressPreviewFor)
             args.PreventOriginal();
-        }
     }
 
     private void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework _)
     {
-        if (!Plugin.Config.Features.PortraitGearSync)
+        if (!Plugin.Config.Features.PortraitGearSync || !Plugin.ClientState.IsLoggedIn)
         {
-            Finish();
-            wasApplyingGlamourPlate = false;
+            sync.Reset();
             return;
         }
-
-        ObserveGlamourPlateApplication();
-        if (!pendingSync || Environment.TickCount64 < executeAt)
-            return;
 
         try
         {
-            ProcessPendingSync();
+            ObserveCurrentGearset();
         }
         catch (Exception ex)
         {
-            Finish();
+            sync.Reset();
             Plugin.Log.Error(ex, "Portrait synchronization failed.");
         }
     }
 
-    private void ObserveGlamourPlateApplication()
+    private void ObserveCurrentGearset()
     {
-        var manager = MirageManager.Instance();
-        var isApplying = manager != null && manager->IsApplyingGlamourPlate;
-        if (!wasApplyingGlamourPlate && isApplying)
-        {
-            var module = RaptureGearsetModule.Instance();
-            observedGlamourGearsetId = module == null ? -1 : module->CurrentGearsetIndex;
-        }
-
-        var settings = Plugin.Config.Portrait;
-        if (wasApplyingGlamourPlate &&
-            !isApplying &&
-            (settings.SyncAfterGlamourPlate ||
-             settings.SyncSharedGearsetsAfterGlamourPlate ||
-             settings.UpdateSharedPortraitsAfterGlamourPlate))
-        {
-            ScheduleGlamourApplicationSync(observedGlamourGearsetId);
-            observedGlamourGearsetId = -1;
-        }
-
-        wasApplyingGlamourPlate = isApplying;
-    }
-
-    private void ProcessPendingSync()
-    {
+        var now = Environment.TickCount64;
         var module = RaptureGearsetModule.Instance();
-        if (module == null)
-        {
-            Defer();
-            return;
-        }
-
-        var gearsetId = module->CurrentGearsetIndex;
-        if (!module->IsValidGearset(gearsetId))
-        {
-            Finish();
-            return;
-        }
-
+        var player = (Character*)Control.GetLocalPlayer();
         var conditions = Conditions.Instance();
-        if (conditions == null || conditions->BetweenAreas)
+        if (player == null || conditions == null || !TryGetCurrent(module, out var target))
         {
-            Defer();
+            sync.Suspend(now);
             return;
         }
 
-        if (glamourApplicationPending)
+        var settings = Plugin.Config.Portrait;
+        var manager = MirageManager.Instance();
+        var recommended = RecommendEquipModule.Instance();
+        var applying = manager != null && manager->IsApplyingGlamourPlate;
+        var busy = player->ClassJob != target.ClassJob || Plugin.ClientState.IsGPosing ||
+                   conditions->BetweenAreas || conditions->BetweenAreas51 ||
+                   conditions->BoundByDuty56 || conditions->DutyRecorderPlayback ||
+                   conditions->InCombat || conditions->EditingPortrait || conditions->LoggingOut ||
+                   (recommended != null && recommended->IsUpdating);
+        var visibility = new PortraitVisibility(
+            player->DrawData.IsHatHidden,
+            player->DrawData.IsVisorToggled);
+        sync.Observe(target, visibility, applying, busy, settings, now);
+        if (!sync.IsDue(target, now) || busy || applying || !module->IsValidGearset(target.GearsetId))
+            return;
+
+        var gearset = module->GetGearset(target.GearsetId);
+        if (gearset == null || gearset->Id != target.GearsetId || gearset->BannerIndex != target.BannerIndex)
         {
-            var manager = MirageManager.Instance();
-            if (manager != null && manager->IsApplyingGlamourPlate)
-            {
-                Defer();
-                return;
-            }
-
-            if (pendingGlamourGearsetId < 0 || pendingGlamourGearsetId != gearsetId)
-            {
-                Plugin.Log.Warning(
-                    "Skipped glamour synchronization because the active gearset changed.");
-                Finish();
-                return;
-            }
-
-            ProcessGlamourPlateApplication(module, pendingGlamourGearsetId);
-            Finish();
+            sync.Cancel();
             return;
         }
 
-        if (saveGearsetFirst)
-        {
-            var recommended = RecommendEquipModule.Instance();
-            if (recommended != null && recommended->IsUpdating)
-            {
-                Defer();
-                return;
-            }
+        var bannerModule = BannerModule.Instance();
+        var banner = GetCurrentBanner(bannerModule, target);
+        var checksum = UIGlobals.GenerateEquippedItemsChecksum();
+        var savedVisibility = new PortraitVisibility(
+            (gearset->Flags & RaptureGearsetModule.GearsetFlag.HeadgearVisible) == 0,
+            (gearset->Flags & RaptureGearsetModule.GearsetFlag.VisorEnabled) != 0);
+        var step = sync.Next(target, settings, now, checksum, banner == null ? null : banner->Checksum,
+            visibility != savedVisibility, gearset->GlamourSetLink > 0 && UIGlobals.CanApplyGlamourPlates());
 
-            saveGearsetFirst = false;
-            SaveCurrentGearset(module, gearsetId);
-            executeAt = Environment.TickCount64 + GearsetSettleDelayMs;
-            return;
-        }
-
-        if (conditions->BoundByDuty56 || conditions->DutyRecorderPlayback)
+        switch (step)
         {
-            executeAt = Environment.TickCount64 + 2000;
-            return;
-        }
-
-        if (SyncCurrentPortrait(module, gearsetId))
-        {
-            if (Plugin.Config.Portrait.UpdateSharedPortraitsAfterGlamourPlate)
-            {
-                var excludedGearsetId =
-                    Plugin.Config.Portrait.UpdatePortraitOnGearsetUpdate
-                        ? gearsetId
-                        : -1;
-                UpdateAllStoredPortraitChecksums(module, excludedGearsetId);
-            }
-            Finish();
+            case PortraitSyncStep.SaveCurrentGearset:
+                if ((sync.IsRecommendation || MatchesEquippedItems(gearset)) &&
+                    SaveCurrentGearset(module, target))
+                    sync.Saved(now);
+                else
+                    sync.Cancel();
+                break;
+            case PortraitSyncStep.ReapplyPlate:
+                sync.Reapplied(now);
+                if (MatchesEquippedItems(gearset) &&
+                    module->EquipGearset(target.GearsetId, gearset->GlamourSetLink) != 0)
+                    Plugin.Log.Debug("Could not reapply the linked glamour plate.");
+                break;
+            case PortraitSyncStep.SendPortrait:
+                if (SendPortraitUpdate(bannerModule, banner, player, checksum))
+                    sync.Cancel();
+                else if (!sync.RetrySend(now))
+                    Plugin.Log.Warning("Could not update the instant portrait for gearset {Gearset}.", target.GearsetId + 1);
+                break;
         }
     }
 
-    private void ProcessGlamourPlateApplication(
-        RaptureGearsetModule* module,
-        int currentGearsetId)
+    private static bool TryGetCurrent(RaptureGearsetModule* module, out PortraitTarget target)
     {
-        var settings = Plugin.Config.Portrait;
-        var sharedSlots = settings.SyncSharedGearsetsAfterGlamourPlate
-            ? FindSharedGearsetSlots(module, currentGearsetId)
-            : [];
-
-        if (settings.SyncAfterGlamourPlate ||
-            settings.SyncSharedGearsetsAfterGlamourPlate)
-        {
-            SaveCurrentGearset(module, currentGearsetId);
-        }
-
-        var changedGearsets = settings.SyncSharedGearsetsAfterGlamourPlate
-            ? ApplySharedGearsetAppearances(module, currentGearsetId, sharedSlots)
-            : [];
-
-        if (settings.SyncAfterGlamourPlate)
-        {
-            var gearset = module->GetGearset(currentGearsetId);
-            var banner = gearset == null ? null : gearset->GetBanner();
-            if (banner != null && !SendPortraitUpdate(banner))
-                Plugin.Log.Warning("The current instant portrait could not be updated.");
-        }
-
-        if (settings.UpdateSharedPortraitsAfterGlamourPlate)
-        {
-            UpdateAllStoredPortraitChecksums(
-                module,
-                settings.SyncAfterGlamourPlate ? currentGearsetId : -1);
-        }
-
-        Plugin.Log.Information(
-            "Glamour synchronization completed. Shared gearsets updated: {Count}.",
-            changedGearsets.Count);
-    }
-
-    private bool SyncCurrentPortrait(RaptureGearsetModule* module, int gearsetId)
-    {
-        var gearset = module->GetGearset(gearsetId);
-        var banner = gearset == null ? null : gearset->GetBanner();
-        if (gearset == null || banner == null)
-            return true;
-
-        var equippedChecksum = UIGlobals.GenerateEquippedItemsChecksum();
-        if (banner->Checksum == equippedChecksum)
-            return true;
-
-        var settings = Plugin.Config.Portrait;
-        if (settings.ReequipLinkedGlamourPlate &&
-            !glamourReequipped &&
-            gearset->GlamourSetLink > 0 &&
-            UIGlobals.CanApplyGlamourPlates())
-        {
-            glamourReequipped = true;
-            suppressVisibilityUntil = Environment.TickCount64 + 3000;
-            module->EquipGearset(gearset->Id, gearset->GlamourSetLink);
-            executeAt = Environment.TickCount64 + GlamourSettleDelayMs;
-            pendingSync = true;
+        target = default;
+        if (module == null || (uint)module->CurrentGearsetIndex >= module->Entries.Length)
             return false;
-        }
 
-        if (settings.UpdatePortraitOnGearsetUpdate && !SendPortraitUpdate(banner))
-            Plugin.Log.Warning("The instant portrait could not be updated.");
+        var index = module->CurrentGearsetIndex;
+        ref var gearset = ref module->Entries[index];
+        if (gearset.Id != index || (gearset.Flags & RaptureGearsetModule.GearsetFlag.Exists) == 0)
+            return false;
+        target = new PortraitTarget(index, gearset.ClassJob, gearset.BannerIndex);
         return true;
     }
 
-    private void SaveCurrentGearset(RaptureGearsetModule* module, int gearsetId)
+    private static bool MatchesEquippedItems(RaptureGearsetModule.GearsetEntry* gearset)
     {
+        var inventory = InventoryManager.Instance();
+        var equipped = inventory == null ? null : inventory->GetInventoryContainer(InventoryType.EquippedItems);
+        if (equipped == null || !equipped->IsLoaded || equipped->Items == null ||
+            equipped->Size < gearset->Items.Length)
+            return false;
+
+        for (var slot = 0; slot < gearset->Items.Length; slot++)
+        {
+            var item = equipped->Items + slot;
+            if (item->IsSymbolic || item->GetItemId() != gearset->Items[slot].ItemId)
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool SaveCurrentGearset(RaptureGearsetModule* module, PortraitTarget target)
+    {
+        if (!TryGetCurrent(module, out var current) || current != target)
+            return false;
+
         internalGearsetUpdate = true;
-        BlockAutomaticPreview();
+        suppressPreviewFor = sync.UpdatesPortrait(Plugin.Config.Portrait) ? target.GearsetId : -1;
         try
         {
-            module->UpdateGearset(gearsetId);
+            // UpdateGearset copies all equipped items into the specified slot.
+            var result = module->UpdateGearset(module->CurrentGearsetIndex);
+            return result >= 0 && result != 255;
         }
         finally
         {
+            suppressPreviewFor = -1;
             internalGearsetUpdate = false;
         }
     }
 
-    private static List<SharedGearsetSlot> FindSharedGearsetSlots(
-        RaptureGearsetModule* module,
-        int currentGearsetId)
+    private static BannerModuleEntry* GetCurrentBanner(BannerModule* module, PortraitTarget target)
     {
-        var result = new List<SharedGearsetSlot>();
-        var source = module->GetGearset(currentGearsetId);
-        if (source == null)
-            return result;
+        if (module == null || module->Data == null || target.BannerIndex == 0 ||
+            target.BannerIndex > module->Data->Entries.Length)
+            return null;
 
-        for (var gearsetId = 0; gearsetId < 100; gearsetId++)
-        {
-            if (gearsetId == currentGearsetId || !module->IsValidGearset(gearsetId))
-                continue;
-
-            var target = module->GetGearset(gearsetId);
-            if (target == null)
-                continue;
-
-            for (var targetSlot = (int)RaptureGearsetModule.GearsetItemIndex.Head;
-                 targetSlot <= (int)RaptureGearsetModule.GearsetItemIndex.RingLeft;
-                 targetSlot++)
-            {
-                var sourceSlot = FindMatchingSourceSlot(source, target, targetSlot);
-                if (sourceSlot >= 0)
-                    result.Add(new SharedGearsetSlot(gearsetId, targetSlot, sourceSlot));
-            }
-        }
-
-        return result;
+        var index = target.BannerIndex - 1;
+        var id = module->GetBannerIdByBannerIndex(index);
+        var banner = id < 0 ? null : module->GetBannerById(id);
+        return banner != null && banner->BannerIndex == index ? banner : null;
     }
 
-    private static int FindMatchingSourceSlot(
-        RaptureGearsetModule.GearsetEntry* source,
-        RaptureGearsetModule.GearsetEntry* target,
-        int targetSlot)
+    private static bool SendPortraitUpdate(
+        BannerModule* module, BannerModuleEntry* banner, Character* player, uint checksum)
     {
-        var targetItem = target->GetItem(
-            (RaptureGearsetModule.GearsetItemIndex)targetSlot);
-        if (targetSlot is (int)RaptureGearsetModule.GearsetItemIndex.RingRight
-            or (int)RaptureGearsetModule.GearsetItemIndex.RingLeft)
-        {
-            var sameSide = source->GetItem(
-                (RaptureGearsetModule.GearsetItemIndex)targetSlot);
-            if (IsSamePhysicalItem(sameSide, targetItem))
-                return targetSlot;
-
-            var otherSlot =
-                targetSlot == (int)RaptureGearsetModule.GearsetItemIndex.RingRight
-                    ? (int)RaptureGearsetModule.GearsetItemIndex.RingLeft
-                    : (int)RaptureGearsetModule.GearsetItemIndex.RingRight;
-            var otherSide = source->GetItem(
-                (RaptureGearsetModule.GearsetItemIndex)otherSlot);
-            return IsSamePhysicalItem(otherSide, targetItem) ? otherSlot : -1;
-        }
-
-        var sourceItem = source->GetItem(
-            (RaptureGearsetModule.GearsetItemIndex)targetSlot);
-        return IsSamePhysicalItem(sourceItem, targetItem) ? targetSlot : -1;
-    }
-
-    private static bool IsSamePhysicalItem(
-        RaptureGearsetModule.GearsetItem left,
-        RaptureGearsetModule.GearsetItem right)
-    {
-        if (left.ItemId == 0 || left.ItemId != right.ItemId)
-            return false;
-
-        for (var index = 0; index < 5; index++)
-        {
-            if (left.Materia[index] != right.Materia[index] ||
-                left.MateriaGrades[index] != right.MateriaGrades[index])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static List<int> ApplySharedGearsetAppearances(
-        RaptureGearsetModule* module,
-        int currentGearsetId,
-        IReadOnlyList<SharedGearsetSlot> sharedSlots)
-    {
-        var changedGearsets = new HashSet<int>();
-        var source = module->GetGearset(currentGearsetId);
-        if (source == null)
-            return [];
-
-        foreach (var match in sharedSlots)
-        {
-            var target = module->GetGearset(match.GearsetId);
-            if (target == null)
-                continue;
-
-            var sourceItem = source->GetItem(
-                (RaptureGearsetModule.GearsetItemIndex)match.SourceSlot);
-            ref var targetItem = ref target->GetItem(
-                (RaptureGearsetModule.GearsetItemIndex)match.TargetSlot);
-            if (targetItem.GlamourId == sourceItem.GlamourId &&
-                targetItem.Stain0Id == sourceItem.Stain0Id &&
-                targetItem.Stain1Id == sourceItem.Stain1Id)
-            {
-                continue;
-            }
-
-            targetItem.GlamourId = sourceItem.GlamourId;
-            targetItem.Stain0Id = sourceItem.Stain0Id;
-            targetItem.Stain1Id = sourceItem.Stain1Id;
-            targetItem.Flags &= ~(
-                RaptureGearsetModule.GearsetItemFlag.ColorDiffers |
-                RaptureGearsetModule.GearsetItemFlag.AppearanceDiffers);
-            changedGearsets.Add(match.GearsetId);
-        }
-
-        if (changedGearsets.Count > 0)
-        {
-            // Persist glamour edits for every shared gearset immediately. The
-            // in-memory item flags alone are not enough for non-active jobs.
-            foreach (var gearsetId in changedGearsets)
-                module->UpdateGearset(gearsetId);
-            module->UserFileEvent.HasChanges = true;
-        }
-        return [.. changedGearsets];
-    }
-
-    private static int UpdateAllStoredPortraitChecksums(
-        RaptureGearsetModule* module,
-        int excludedGearsetId)
-    {
-        var updated = 0;
-        for (var gearsetId = 0; gearsetId < 100; gearsetId++)
-        {
-            if (gearsetId == excludedGearsetId ||
-                !module->IsValidGearset(gearsetId))
-            {
-                continue;
-            }
-
-            if (UpdateStoredPortraitChecksum(module, gearsetId))
-                updated++;
-        }
-
-        Plugin.Log.Information(
-            "Updated stored portrait gear data for {Count} gearsets.",
-            updated);
-        return updated;
-    }
-
-    private static bool UpdateStoredPortraitChecksum(
-        RaptureGearsetModule* module,
-        int gearsetId)
-    {
-        var gearset = module->GetGearset(gearsetId);
-        var banner = gearset == null ? null : gearset->GetBanner();
         var uiModule = UIModule.Instance();
-        var bannerModule = BannerModule.Instance();
-        var localPlayer = (Character*)Control.GetLocalPlayer();
-        if (gearset == null ||
-            banner == null ||
-            uiModule == null ||
-            bannerModule == null ||
-            localPlayer == null)
-        {
-            return false;
-        }
-
-        if (!TryGetEnabledGearsetIndex(module, gearsetId, out var enabledIndex))
+        var helpers = uiModule == null ? null : uiModule->GetUIModuleHelpers();
+        var helper = helpers == null ? null : helpers->BannerHelper;
+        if (banner == null || helper == null || helper->IsEditingBanner || helper->IsEditingCharaCard ||
+            !helper->BannerModuleEntry_IsCurrentCharaCardBannerOutdated(banner, false) ||
+            !helper->BannerModuleEntry_IsCharacterDataOutdated(banner, false))
             return false;
 
-        var helpers = uiModule->GetUIModuleHelpers();
-        if (helpers == null || helpers->BannerHelper == null)
-            return false;
-
-        var helper = helpers->BannerHelper;
-        var gearData = new BannerGearData
-        {
-            EnabledGearsetIndex = enabledIndex,
-        };
-        helper->BannerGearData_ApplyClassJobIdAndGearVisibilityFromGearset(&gearData);
-        if (!helper->BannerGearData_ApplyGearFromGearset(&gearData))
-            return false;
-
-        helper->BannerGearData_UpdateGearsetChecksum(&gearData);
-        banner->LastUpdated = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        banner->Checksum = gearData.Checksum;
-        helper->BannerModuleEntry_ApplyRaceGenderHeightTribe(banner, localPlayer);
-        // Keep the gearset file dirty as well as the banner file so edits for
-        // inactive jobs are written during the next user-file save.
-        module->UserFileEvent.HasChanges = true;
-        bannerModule->UserFileEvent.HasChanges = true;
-        return true;
-    }
-
-    private static bool TryGetEnabledGearsetIndex(
-        RaptureGearsetModule* module,
-        int gearsetId,
-        out byte enabledIndex)
-    {
-        for (byte index = 0; index < module->NumGearsets; index++)
-        {
-            if (module->EnabledGearsetIndex2EntryIndex[index] == gearsetId)
-            {
-                enabledIndex = index;
-                return true;
-            }
-        }
-
-        enabledIndex = 0;
-        return false;
-    }
-
-    private static bool SendPortraitUpdate(BannerModuleEntry* banner)
-    {
-        var localPlayer = (Character*)Control.GetLocalPlayer();
-        var uiModule = UIModule.Instance();
-        var bannerModule = BannerModule.Instance();
-        if (localPlayer == null || uiModule == null || bannerModule == null)
-            return false;
-
-        var helpers = uiModule->GetUIModuleHelpers();
-        if (helpers == null)
-            return false;
-
-        var helper = helpers->BannerHelper;
-        if (helper == null ||
-            !helper->BannerModuleEntry_IsCurrentCharaCardBannerOutdated(banner, true) ||
-            !helper->BannerModuleEntry_IsCharacterDataOutdated(banner, true))
-        {
-            return false;
-        }
-
-        banner->LastUpdated = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        banner->Checksum = UIGlobals.GenerateEquippedItemsChecksum();
-        helper->BannerModuleEntry_ApplyRaceGenderHeightTribe(banner, localPlayer);
-        bannerModule->UserFileEvent.HasChanges = true;
+        // Stage the change so a rejected send cannot hide a checksum mismatch.
+        var candidate = *banner;
+        candidate.LastUpdated = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        candidate.Checksum = checksum;
+        helper->BannerModuleEntry_ApplyRaceGenderHeightTribe(&candidate, player);
 
         var data = new BannerData();
-        helper->BannerData_ApplyBannerModuleEntry(&data, banner);
-        return helper->SendBannerData(&data);
+        helper->BannerData_ApplyBannerModuleEntry(&data, &candidate);
+        if (!helper->SendBannerData(&data))
+            return false;
+
+        banner->LastUpdated = candidate.LastUpdated;
+        banner->Checksum = candidate.Checksum;
+        helper->BannerModuleEntry_ApplyRaceGenderHeightTribe(banner, player);
+        module->UserFileEvent.HasChanges = true;
+        return true;
     }
-
-    private static bool IsLocalPlayer(DrawDataContainer* container)
-    {
-        var localPlayer = Control.GetLocalPlayer();
-        return container != null &&
-               localPlayer != null &&
-               container->OwnerObject == localPlayer;
-    }
-
-    private void ScheduleSync(bool saveFirst, long delayMs)
-    {
-        pendingSync = true;
-        saveGearsetFirst |= saveFirst;
-        glamourApplicationPending = false;
-        glamourReequipped = false;
-        deferredAttempts = 0;
-        executeAt = Environment.TickCount64 + delayMs;
-    }
-
-    private void ScheduleGlamourApplicationSync(int gearsetId)
-    {
-        if (gearsetId < 0)
-            return;
-
-        pendingSync = true;
-        saveGearsetFirst = false;
-        glamourApplicationPending = true;
-        glamourReequipped = false;
-        deferredAttempts = 0;
-        pendingGlamourGearsetId = gearsetId;
-        executeAt = Environment.TickCount64 + GlamourSettleDelayMs;
-    }
-
-    private void Defer()
-    {
-        if (++deferredAttempts > MaxDeferredAttempts)
-        {
-            Finish();
-            return;
-        }
-
-        executeAt = Environment.TickCount64 + GearsetSettleDelayMs;
-    }
-
-    private void Finish()
-    {
-        pendingSync = false;
-        saveGearsetFirst = false;
-        glamourApplicationPending = false;
-        glamourReequipped = false;
-        deferredAttempts = 0;
-        pendingGlamourGearsetId = -1;
-    }
-
-    private void BlockAutomaticPreview() =>
-        blockPreviewUntil = Environment.TickCount64 + 3000;
 
     public void DrawSettings()
     {
@@ -666,7 +298,7 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         using var card = PluginUi.BeginFeatureCard(
             "char.portrait_sync",
             "肖像与装备套装同步",
-            "自动同步即时肖像、投影模板与共用装备套装",
+            "按实际穿着更新当前套装的即时肖像",
             enabled: enabled,
             badgeText: enabled ? $"已启用 · {presetLabel}" : "未启用",
             badgeTone: enabled ? StatusTone.Success : StatusTone.Neutral);
@@ -683,7 +315,7 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         if (!ImGui.TreeNode("高级同步规则"))
             return;
 
-        Plugin.DrawDisabledWrapped("装备套装更新");
+        Plugin.DrawDisabledWrapped("保存装备套装后");
         DrawOption(
             "重新应用关联的投影模板",
             Plugin.Config.Portrait.ReequipLinkedGlamourPlate,
@@ -710,17 +342,13 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
             "更新当前套装与即时肖像",
             Plugin.Config.Portrait.SyncAfterGlamourPlate,
             value => Plugin.Config.Portrait.SyncAfterGlamourPlate = value);
+        ImGui.Spacing();
+        Plugin.DrawDisabledWrapped("切换装备套装后");
         DrawOption(
-            "更新共用实际装备的其他套装",
-            Plugin.Config.Portrait.SyncSharedGearsetsAfterGlamourPlate,
-            value => Plugin.Config.Portrait.SyncSharedGearsetsAfterGlamourPlate = value);
-        DrawOption(
-            "更新所有套装保存的肖像",
-            Plugin.Config.Portrait.UpdateSharedPortraitsAfterGlamourPlate,
-            value => Plugin.Config.Portrait.UpdateSharedPortraitsAfterGlamourPlate = value);
-
-        Plugin.DrawHelp(
-            "当前套装会正常发送即时肖像更新；其他套装会直接刷新保存的肖像装备数据，无需切换职业或逐一装备。");
+            "按实际穿着更新即时肖像",
+            Plugin.Config.Portrait.UpdatePortraitOnGearsetSwitch,
+            value => Plugin.Config.Portrait.UpdatePortraitOnGearsetSwitch = value);
+        Plugin.DrawHelp("切换时只更新肖像，不会自动保存套装。");
         ImGui.TreePop();
     }
 
@@ -752,9 +380,9 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         Plugin.DrawHelp(preset switch
         {
             PortraitSyncPreset.Full =>
-                "自动处理全部相关变更，并同步共用实际装备的其他套装与保存的肖像。",
+                "保存或切换套装后，按实际穿着更新当前肖像。其他套装保持不变。",
             PortraitSyncPreset.CurrentGearset =>
-                "自动处理全部相关变更，仅更新当前装备套装与即时肖像。",
+                "只在保存套装、调整头部显示、装备最强装备或应用投影模板后同步，切换套装时不更新。",
             _ => "当前使用高级同步规则中的自定义设置。",
         });
     }
@@ -771,16 +399,9 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         if (!currentGearsetEnabled)
             return PortraitSyncPreset.Custom;
 
-        if (settings.SyncSharedGearsetsAfterGlamourPlate &&
-            settings.UpdateSharedPortraitsAfterGlamourPlate)
-        {
-            return PortraitSyncPreset.Full;
-        }
-
-        return !settings.SyncSharedGearsetsAfterGlamourPlate &&
-               !settings.UpdateSharedPortraitsAfterGlamourPlate
-            ? PortraitSyncPreset.CurrentGearset
-            : PortraitSyncPreset.Custom;
+        return settings.UpdatePortraitOnGearsetSwitch
+            ? PortraitSyncPreset.Full
+            : PortraitSyncPreset.CurrentGearset;
     }
 
     private static void ApplySyncPreset(PortraitSyncPreset preset)
@@ -791,8 +412,7 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         settings.SyncHeadgearChanges = true;
         settings.SyncRecommendedGear = true;
         settings.SyncAfterGlamourPlate = true;
-        settings.SyncSharedGearsetsAfterGlamourPlate = preset == PortraitSyncPreset.Full;
-        settings.UpdateSharedPortraitsAfterGlamourPlate = preset == PortraitSyncPreset.Full;
+        settings.UpdatePortraitOnGearsetSwitch = preset == PortraitSyncPreset.Full;
         Plugin.Config.Save();
     }
 
@@ -805,11 +425,6 @@ internal sealed unsafe class PortraitGearSyncFeature : IDisposable
         setter(changed);
         Plugin.Config.Save();
     }
-
-    private readonly record struct SharedGearsetSlot(
-        int GearsetId,
-        int TargetSlot,
-        int SourceSlot);
 
     private enum PortraitSyncPreset
     {

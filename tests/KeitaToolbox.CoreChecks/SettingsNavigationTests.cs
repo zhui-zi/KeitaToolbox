@@ -46,6 +46,16 @@ public sealed class SettingsNavigationTests
     }
 
     [TestMethod]
+    [DataRow("自动更新肖像", "char.portrait_sync")]
+    [DataRow("全面同步", "char.portrait_sync")]
+    public void SearchFindsPortraitAndRecruitmentSettings(string query, string card)
+    {
+        var matches = SettingsNavigationPolicy.Search(query);
+        Assert.IsNotEmpty(matches);
+        Assert.AreEqual(card, matches[0].Entry.CardId);
+    }
+
+    [TestMethod]
     public void SearchMatchesChineseTitleEnglishAliasAndCommands()
     {
         var blurMatches = SettingsNavigationPolicy.Search("blur");

@@ -690,13 +690,24 @@ public sealed class MapRule
 [Serializable]
 public sealed class PortraitSettings
 {
+    private bool? updatePortraitOnGearsetSwitch;
+
     public bool ReequipLinkedGlamourPlate { get; set; } = true;
     public bool UpdatePortraitOnGearsetUpdate { get; set; } = true;
     public bool SyncHeadgearChanges { get; set; } = true;
     public bool SyncRecommendedGear { get; set; } = true;
     public bool SyncAfterGlamourPlate { get; set; } = true;
-    public bool SyncSharedGearsetsAfterGlamourPlate { get; set; } = true;
-    public bool UpdateSharedPortraitsAfterGlamourPlate { get; set; } = true;
+    public bool UpdatePortraitOnGearsetSwitch
+    {
+        get => updatePortraitOnGearsetSwitch ?? true;
+        set => updatePortraitOnGearsetSwitch = value;
+    }
+
+    [Newtonsoft.Json.JsonProperty("UpdateSharedPortraitsAfterGlamourPlate")]
+    private bool LegacySharedPortraits
+    {
+        set => updatePortraitOnGearsetSwitch ??= value;
+    }
 }
 
 [Serializable]
