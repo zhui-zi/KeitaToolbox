@@ -28,6 +28,7 @@
     <Compile Include="..\..\KeitaToolbox\TreasureForecastPolicy.cs" Link="TreasureForecastPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\PluginSwitchingPolicy.cs" Link="PluginSwitchingPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\PortraitSyncPolicy.cs" Link="PortraitSyncPolicy.cs" />
+    <Compile Include="..\..\KeitaToolbox\RecruitmentAnnouncement.cs" Link="RecruitmentAnnouncement.cs" />
     <Compile Include="..\..\KeitaToolbox\FloatingDockPolicy.cs" Link="FloatingDockPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\WindowBlurPolicy.cs" Link="WindowBlurPolicy.cs" />
     <Compile Include="..\..\KeitaToolbox\SettingsNavigationPolicy.cs" Link="SettingsNavigationPolicy.cs" />

@@ -48,6 +48,8 @@ public sealed class SettingsNavigationTests
     [TestMethod]
     [DataRow("自动更新肖像", "char.portrait_sync")]
     [DataRow("全面同步", "char.portrait_sync")]
+    [DataRow("招募 toast", "duty.announcement")]
+    [DataRow("自由留言", "duty.announcement")]
     public void SearchFindsPortraitAndRecruitmentSettings(string query, string card)
     {
         var matches = SettingsNavigationPolicy.Search(query);

@@ -135,7 +135,7 @@ internal static class SettingsNavigationPolicy
         new("duty.commence", SettingsPageId.DutyAndParty, 0, "自动开始任务", "按白名单自动确认匹配进入副本", null, "自动确认 排本 进本 commence duty"),
         new("duty.treasure_open", SettingsPageId.DutyAndParty, 0, "自动开箱", "副本脱战后自动开启附近宝箱并返回原位", null, "宝箱 摸箱 treasure chest"),
         new("duty.auto_leave", SettingsPageId.DutyAndParty, 0, "自动退出任务", "通关后按延迟或白名单自动退本", null, "退本 导随 leave duty mentor"),
-        new("duty.announcement", SettingsPageId.DutyAndParty, 0, "通关招募回显", "副本结束后通过 /echo 回显招募信息", null, "招募信息 喊话 echo announce"),
+        new("duty.announcement", SettingsPageId.DutyAndParty, 0, "通关招募回显", "通关后在聊天栏或游戏浮窗显示招募留言", null, "招募信息 自由留言 回显 浮窗 echo toast announce"),
         new("party.auto_invite", SettingsPageId.DutyAndParty, 1, "自动邀请入队", "监听指定频道关键词并自动发送组队邀请", "/ktb autoinvite toggle", "组队 邀请 111 invite party", "/ktb autoinvite on", "/ktb autoinvite off"),
         new("party.pf_filter", SettingsPageId.DutyAndParty, 1, "招募板任务过滤", "按关键词屏蔽不需要的招募板条目", null, "招募板 屏蔽 过滤 party finder pf"),
         new("party.refuse_trade", SettingsPageId.DutyAndParty, 1, "按条件自动拒绝交易", "自动拒绝非好友/非队友的交易并执行附加命令", null, "拒绝交易 交易保护 trade refuse"),

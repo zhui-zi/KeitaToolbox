@@ -619,9 +619,17 @@ public sealed class BmraiSettings
     public bool CleanupBocchiAiOnCrescentExit { get; set; }
 }
 
+public enum RecruitmentOutput
+{
+    Echo,
+    Toast,
+    EchoAndToast,
+}
+
 [Serializable]
 public sealed class DutySettings
 {
+    public RecruitmentOutput RecruitmentOutput { get; set; } = RecruitmentOutput.Echo;
     public HashSet<uint> CommenceWhitelist { get; set; } = [];
     public HashSet<uint> LeaveWhitelist { get; set; } = [];
     public HashSet<uint> ImmediateLeaveWhitelist { get; set; } = [];

@@ -12,18 +12,18 @@ using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.DutyState;
 using Dalamud.Game.Gui.PartyFinder.Types;
+using Dalamud.Game.Text;
+using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
-using OmenTools.OmenService;
 
 namespace KeitaToolbox;
 
 internal sealed unsafe class BasicFeatures : IDisposable
 {
-    private const string RecruitmentMarker = "招募信息为：";
     private const long ImeCleanupIntervalMs = 100;
     private const long PluginSwitchReconcileIntervalMs = 1_000;
     private const long BmrCleanupPollIntervalMs = 100;
@@ -40,7 +40,7 @@ internal sealed unsafe class BasicFeatures : IDisposable
     private readonly Dictionary<string, IExposedPlugin> aeAssistSwitchTargets =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly BocchiBmrCleanupPolicy bocchiBmrCleanupPolicy = new();
-    private string pendingRecruitment = string.Empty;
+    private readonly RecruitmentAnnouncement recruitment = new();
     private string commenceSearch = string.Empty;
     private string partyFinderInput = string.Empty;
     private string pvpDisablePluginSearch = string.Empty;
@@ -59,7 +59,9 @@ internal sealed unsafe class BasicFeatures : IDisposable
     public BasicFeatures()
     {
         gameWindow = ResolveGameWindow();
+        Plugin.Chat.LogMessage += OnLogMessage;
         Plugin.Chat.ChatMessage += OnChatMessage;
+        Plugin.ClientState.Logout += OnLogout;
         Plugin.DutyState.DutyCompleted += OnDutyCompleted;
         Plugin.Framework.Update += OnUpdate;
         Plugin.AddonLifecycle.RegisterListener(
@@ -80,7 +82,33 @@ internal sealed unsafe class BasicFeatures : IDisposable
         Plugin.AddonLifecycle.UnregisterListener(OnContentsFinderConfirm);
         Plugin.Framework.Update -= OnUpdate;
         Plugin.DutyState.DutyCompleted -= OnDutyCompleted;
+        Plugin.ClientState.Logout -= OnLogout;
         Plugin.Chat.ChatMessage -= OnChatMessage;
+        Plugin.Chat.LogMessage -= OnLogMessage;
+    }
+
+    private void OnLogout(int type, int code) => recruitment.Clear();
+
+    private void OnLogMessage(ILogMessage message)
+    {
+        if (!Plugin.Config.Features.AnnounceRecruitmentOnClear)
+            return;
+
+        var id = message.LogMessageId;
+        var now = Environment.TickCount64;
+        if (id != RecruitmentAnnouncement.CommentLogId)
+        {
+            recruitment.OnLogMessage(id, now);
+            return;
+        }
+
+        // Leave the rendered fallback available if the queued parameters are incomplete.
+        if (message.TryGetIntParameter(0, out var present) && present == 0)
+            recruitment.OnLogMessage(id, now);
+        else if (message.TryGetStringParameter(1, out var value) && !value.IsEmpty)
+            recruitment.OnLogMessage(id, now, SeString.Parse(value.Data.Span).TextValue);
+        else
+            recruitment.Clear();
     }
 
     private void OnChatMessage(IHandleableChatMessage message)
@@ -88,43 +116,28 @@ internal sealed unsafe class BasicFeatures : IDisposable
         if (!Plugin.Config.Features.AnnounceRecruitmentOnClear)
             return;
 
-        var text = message.Message.TextValue;
-        var markerIndex = text.IndexOf(RecruitmentMarker, StringComparison.Ordinal);
-        if (markerIndex >= 0)
-        {
-            var value = text[(markerIndex + RecruitmentMarker.Length)..].Trim();
-            if (!string.IsNullOrWhiteSpace(value))
-            {
-                pendingRecruitment = value;
-                Plugin.Log.Information("Captured a party finder recruitment message for duty completion.");
-            }
-            return;
-        }
-
-        if (text.Contains("小队", StringComparison.Ordinal) &&
-            text.Contains("解散", StringComparison.Ordinal))
-        {
-            pendingRecruitment = string.Empty;
-        }
+        if (message.LogKind == XivChatType.SystemMessage)
+            recruitment.OnSystemMessage(message.Message.TextValue, Environment.TickCount64);
+        else if (message.LogKind == XivChatType.Echo)
+            recruitment.OnEcho(message.Message.TextValue, Environment.TickCount64);
     }
 
     private void OnDutyCompleted(IDutyStateEventArgs _)
     {
-        if (!Plugin.Config.Features.AnnounceRecruitmentOnClear ||
-            string.IsNullOrWhiteSpace(pendingRecruitment))
-        {
+        if (!Plugin.Config.Features.AnnounceRecruitmentOnClear)
             return;
-        }
 
-        foreach (var line in pendingRecruitment.Split(
-                     '\n',
-                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        var (echoLines, toast) = recruitment.Complete(Plugin.Config.Duty.RecruitmentOutput);
+        foreach (var line in echoLines)
         {
-            ChatManager.Instance().SendMessage($"/e {line}");
+            Plugin.Chat.Print(new XivChatEntry
+            {
+                Type = XivChatType.Echo,
+                Message = $"[招募] {line}",
+            });
         }
-
-        Plugin.Log.Information("Sent the captured party finder recruitment message after duty completion.");
-        pendingRecruitment = string.Empty;
+        if (toast != null)
+            Plugin.Toasts.ShowNormal($"[招募] {toast}");
     }
 
     private void OnUpdate(IFramework _)
@@ -483,18 +496,39 @@ internal sealed unsafe class BasicFeatures : IDisposable
         using var card = PluginUi.BeginFeatureCard(
             "duty.announcement",
             "通关招募回显",
-            "副本结束后通过 /echo 回显招募信息",
+            "通关后在聊天栏或游戏浮窗显示招募留言",
             enabled: Plugin.Config.Features.AnnounceRecruitmentOnClear);
         if (!card.IsOpen)
             return;
 
-        Plugin.DrawFeatureToggle(
-            "招募信息回显",
-            Plugin.Config.Features.AnnounceRecruitmentOnClear,
-            value => Plugin.Config.Features.AnnounceRecruitmentOnClear = value);
-        Plugin.DrawHelp(
-            "加入小队时记录招募信息，副本完成后通过 /echo 输出。");
+        if (Plugin.DrawFeatureToggle(
+                "招募信息回显",
+                Plugin.Config.Features.AnnounceRecruitmentOnClear,
+                value => Plugin.Config.Features.AnnounceRecruitmentOnClear = value))
+            recruitment.Clear();
+
+        var settings = Plugin.Config.Duty;
+        ImGui.SetNextItemWidth(PluginUi.StandardFieldWidth);
+        if (ImGui.BeginCombo("回显方式", RecruitmentOutputLabel(settings.RecruitmentOutput)))
+        {
+            foreach (var output in Enum.GetValues<RecruitmentOutput>())
+            {
+                if (!ImGui.Selectable(RecruitmentOutputLabel(output), settings.RecruitmentOutput == output))
+                    continue;
+                settings.RecruitmentOutput = output;
+                Plugin.Config.Save();
+            }
+            ImGui.EndCombo();
+        }
+        Plugin.DrawHelp("加入招募队伍时记录自由留言，通关后仅自己可见。");
     }
+
+    private static string RecruitmentOutputLabel(RecruitmentOutput output) => output switch
+    {
+        RecruitmentOutput.Toast => "游戏浮窗（Toast）",
+        RecruitmentOutput.EchoAndToast => "聊天栏和游戏浮窗",
+        _ => "聊天栏（/echo）",
+    };
 
     public void DrawBmraiSettings()
     {
