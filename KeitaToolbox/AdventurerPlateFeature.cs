@@ -326,6 +326,8 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
 
     private sealed class AdventurerPlateWindow : Window
     {
+        private enum PlatePart { Base, Header, PlateDecoration, Background, Frame, PortraitDecoration, Pose, Expression }
+
         private readonly AdventurerPlateFeature owner;
         private PlateSnapshot? current;
         private PlateSnapshot? pending;
@@ -366,11 +368,11 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
             {
                 if (ImGui.BeginTabItem("设计"))
                 {
-                    DrawNamedEntry("铭牌底色", current.BasePlate, "base");
-                    DrawNamedEntry("铭牌顶部装饰", current.TopBorder, "top");
-                    DrawNamedEntry("铭牌底部装饰", current.BottomBorder, "bottom");
+                    DrawNamedEntry("铭牌底色", current.BasePlate, PlatePart.Base);
+                    DrawNamedEntry("铭牌顶部装饰", current.TopBorder, PlatePart.Header);
+                    DrawNamedEntry("铭牌底部装饰", current.BottomBorder, PlatePart.Header);
                     foreach (var id in current.Decorations)
-                        DrawNamedEntry(DesignCategory(id), id, "deco");
+                        DrawNamedEntry(DesignCategory(id), id, PlatePart.PlateDecoration);
                     ImGui.TextUnformatted($"肖像反转：{(current.InvertPortraitPlacement ? "是" : "否")}");
                     ImGui.EndTabItem();
                 }
@@ -380,11 +382,11 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
                         ? job.Name.ExtractText()
                         : $"#{current.GearClassJobId}";
                     ImGui.TextUnformatted($"肖像职业：{portraitJob}");
-                    DrawNamedEntry("背景", current.Portrait.BannerBg, "bg");
-                    DrawNamedEntry("边框", current.Portrait.BannerFrame, "frame");
-                    DrawNamedEntry("装饰", current.Portrait.BannerDecoration, "deco");
-                    DrawNamedEntry("姿势", current.Portrait.BannerTimeline, "pose");
-                    DrawNamedEntry("表情", current.Portrait.Expression, "expression");
+                    DrawNamedEntry("背景", current.Portrait.BannerBg, PlatePart.Background);
+                    DrawNamedEntry("边框", current.Portrait.BannerFrame, PlatePart.Frame);
+                    DrawNamedEntry("装饰", current.Portrait.BannerDecoration, PlatePart.PortraitDecoration);
+                    DrawNamedEntry("姿势", current.Portrait.BannerTimeline, PlatePart.Pose);
+                    DrawNamedEntry("表情", current.Portrait.Expression, PlatePart.Expression);
                     ImGui.TextUnformatted($"缩放：{current.Portrait.CameraZoom}  旋转：{current.Portrait.ImageRotation}");
                     ImGui.TextUnformatted($"环境光：RGB({current.Portrait.AmbientLightingColorRed}, {current.Portrait.AmbientLightingColorGreen}, {current.Portrait.AmbientLightingColorBlue}) 强度 {current.Portrait.AmbientLightingBrightness}");
                     ImGui.TextUnformatted($"方向性灯光：RGB({current.Portrait.DirectionalLightingColorRed}, {current.Portrait.DirectionalLightingColorGreen}, {current.Portrait.DirectionalLightingColorBlue}) 强度 {current.Portrait.DirectionalLightingBrightness}，垂直 {current.Portrait.DirectionalLightingVerticalAngle}°，水平 {current.Portrait.DirectionalLightingHorizontalAngle}°");
@@ -422,36 +424,43 @@ internal sealed unsafe class AdventurerPlateFeature : IDisposable
             }
         }
 
-        private void DrawNamedEntry(string label, ushort id, string kind)
+        private void DrawNamedEntry(string label, ushort id, PlatePart part)
         {
-            var (name, _) = ResolveName(id, kind);
+            var (name, _) = ResolveName(id, part);
             ImGui.TextUnformatted($"{label}：{name}");
         }
 
-        private (string Name, bool? Unlocked) ResolveName(ushort id, string kind)
+        private (string Name, bool? Unlocked) ResolveName(ushort id, PlatePart part)
         {
             if (id == 0)
                 return ("无 (0)", true);
-            var name = string.Empty;
+            string? name = null;
             bool? unlocked = null;
-            switch (kind)
+            switch (part)
             {
-                case "base" when Plugin.Data.GetExcelSheet<CharaCardBase>().TryGetRow(id, out var baseRow):
+                case PlatePart.Base when Plugin.Data.GetExcelSheet<CharaCardBase>().TryGetRow(id, out var baseRow):
                     name = baseRow.Name.ExtractText(); unlocked = IsConditionUnlocked(baseRow.UnlockCondition.RowId); break;
-                case "top" or "bottom" when Plugin.Data.GetExcelSheet<CharaCardHeader>().TryGetRow(id, out var headerRow):
+                case PlatePart.Header when Plugin.Data.GetExcelSheet<CharaCardHeader>().TryGetRow(id, out var headerRow):
                     name = headerRow.Name.ExtractText(); unlocked = IsConditionUnlocked(headerRow.UnlockCondition.RowId); break;
-                case "deco" when Plugin.Data.GetExcelSheet<CharaCardDecoration>().TryGetRow(id, out var decoRow):
+                case PlatePart.PlateDecoration when Plugin.Data.GetExcelSheet<CharaCardDecoration>().TryGetRow(id, out var decoRow):
                     name = decoRow.Name.ExtractText(); unlocked = IsConditionUnlocked(decoRow.UnlockCondition.RowId); break;
-                case "bg" when Plugin.Data.GetExcelSheet<BannerBg>().TryGetRow(id, out var bgRow):
+                case PlatePart.Background when Plugin.Data.GetExcelSheet<BannerBg>().TryGetRow(id, out var bgRow):
                     name = bgRow.Name.ExtractText(); unlocked = IsConditionUnlocked(bgRow.UnlockCondition.RowId); break;
-                case "frame" when Plugin.Data.GetExcelSheet<BannerFrame>().TryGetRow(id, out var frameRow):
+                case PlatePart.Frame when Plugin.Data.GetExcelSheet<BannerFrame>().TryGetRow(id, out var frameRow):
                     name = frameRow.Name.ExtractText(); unlocked = IsConditionUnlocked(frameRow.UnlockCondition.RowId); break;
-                case "expression" when Plugin.Data.GetExcelSheet<BannerFacial>().TryGetRow(id, out var facialRow):
-                    name = facialRow.Emote.Value.Name.ExtractText(); unlocked = IsConditionUnlocked(facialRow.UnlockCondition.RowId); break;
-                case "pose" when Plugin.Data.GetExcelSheet<BannerTimeline>().TryGetRow(id, out var timelineRow):
-                    name = timelineRow.Name.ExtractText(); unlocked = IsConditionUnlocked(timelineRow.UnlockCondition.RowId); break;
-                case "deco" when Plugin.Data.GetExcelSheet<BannerDecoration>().TryGetRow(id, out var bannerDecoRow):
+                case PlatePart.PortraitDecoration when Plugin.Data.GetExcelSheet<BannerDecoration>().TryGetRow(id, out var bannerDecoRow):
                     name = bannerDecoRow.Name.ExtractText(); unlocked = IsConditionUnlocked(bannerDecoRow.UnlockCondition.RowId); break;
+                case PlatePart.Pose when Plugin.Data.GetExcelSheet<BannerTimeline>().TryGetRow(id, out var timelineRow):
+                    name = AdventurerPlateNames.Pose(timelineRow.Name.ExtractText(), timelineRow.Type,
+                        timelineRow.AdditionalData.RowId,
+                        static rowId => Plugin.Data.GetExcelSheet<Emote>().GetRowOrDefault(rowId)?.Name.ExtractText(),
+                        static rowId => Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(rowId)?.Name.ExtractText());
+                    unlocked = IsConditionUnlocked(timelineRow.UnlockCondition.RowId);
+                    break;
+                case PlatePart.Expression when Plugin.Data.GetExcelSheet<BannerFacial>().TryGetRow(id, out var facialRow):
+                    name = AdventurerPlateNames.Expression(facialRow.Emote.ValueNullable?.Name.ExtractText());
+                    unlocked = IsConditionUnlocked(facialRow.UnlockCondition.RowId);
+                    break;
             }
             return (string.IsNullOrWhiteSpace(name) ? $"未知 ({id})" : $"{name} ({id})", unlocked);
         }
