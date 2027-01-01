@@ -52,6 +52,7 @@ public sealed class PvpMarkSettings
     public bool SelectCluster = true;
     public bool Feedback = true;
     public bool LocalOnly;
+    public bool AllowOverwritePartyMarks;
     internal bool Active => Chiten || Incoming || Wounded || Dancer.Enabled || Knight.Enabled || Rear.Enabled;
 
     internal void Normalize()
@@ -137,6 +138,7 @@ internal sealed class PvpMarks
         incoming.Clear();
         wounded.Clear();
         Array.Clear(Desired);
+        var allowOverwrite = options.AllowOverwritePartyMarks;
         uint attack3 = 0, attack4 = 0;
         foreach (var unit in players)
         {
@@ -152,10 +154,11 @@ internal sealed class PvpMarks
                 if (unit.Job == 38) Dancers.Include(distance);
                 else Knights.Include(distance);
             }
-            if (HasForeignMark(unit.Id, actual, owned)) continue;
+            if (!allowOverwrite && HasForeignMark(unit.Id, actual, owned)) continue;
             if (unit.Id == clusterTarget)
             {
-                if (Free(options.ClusterSlot, actual, owned)) Desired[options.ClusterSlot] = clusterTarget;
+                if (CanUse(options.ClusterSlot, actual, owned, allowOverwrite))
+                    Desired[options.ClusterSlot] = clusterTarget;
                 continue;
             }
             if (options.Chiten && unit.Job == 34)
@@ -177,32 +180,47 @@ internal sealed class PvpMarks
             if (options.Wounded && unit.Job != 0 && !PvpJobs.Tank(unit.Job) && unit.Hp * 2L < unit.MaxHp)
                 wounded.Add(unit);
         }
-        Promote(attack3, 2, 3, actual, owned);
-        Promote(attack4, 3, 2, actual, owned);
+        Assign(attack3, [2, 3], actual, owned, allowOverwrite);
+        Assign(attack4, [3, 2], actual, owned, allowOverwrite);
 
         static int ByDistance(PvpUnit a, PvpUnit b) => a.SpatialDistance.CompareTo(b.SpatialDistance) is var order &&
             order != 0 ? order : a.Id.CompareTo(b.Id);
         samurai.Sort(ByDistance);
         incoming.Sort(ByDistance);
-        Fill(samurai, [8, 9], actual, owned);
-        Fill(incoming, [5, 6, 7], actual, owned);
+        Fill(samurai, [8, 9], actual, owned, allowOverwrite);
+        Fill(incoming, [5, 6, 7], actual, owned, allowOverwrite);
         for (var i = wounded.Count - 1; i >= 0; i--)
             if (Desired.AsSpan().Contains(wounded[i].Id)) wounded.RemoveAt(i);
         wounded.Sort(static (a, b) => a.Percent.CompareTo(b.Percent) is var order && order != 0
             ? order : a.Id.CompareTo(b.Id));
-        Fill(wounded, [4, 14, 15, 16], actual, owned);
+        Fill(wounded, [4, 14, 15, 16], actual, owned, allowOverwrite);
     }
 
-    private static bool Free(int slot, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
-        => actual[slot] == 0 || actual[slot] == owned[slot];
+    internal static bool CanUse(int slot, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned, bool allowOverwrite)
+        => allowOverwrite || actual[slot] == 0 || actual[slot] == owned[slot];
 
-    private void Promote(uint id, int preferred, int alternate, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
+    private static bool HasForeignMark(uint id, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
+    {
+        for (var i = 0; i < actual.Length; i++)
+            if (actual[i] == id && owned[i] != id) return true;
+        return false;
+    }
+
+    private void Assign(uint id, ReadOnlySpan<int> slots, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned,
+        bool allowOverwrite)
     {
         if (id == 0) return;
-        var first = Desired[preferred] == 0 && Free(preferred, actual, owned);
-        var second = Desired[alternate] == 0 && Free(alternate, actual, owned);
-        if (first && (!second || actual[preferred] == 0 || actual[alternate] != 0)) Desired[preferred] = id;
-        else if (second) Desired[alternate] = id;
+        var chosen = -1;
+        var best = int.MaxValue;
+        foreach (var slot in slots)
+        {
+            if (Desired[slot] != 0 || !CanUse(slot, actual, owned, allowOverwrite)) continue;
+            var cost = actual[slot] == 0 ? 0 : actual[slot] == owned[slot] ? 1 : 2;
+            if (cost >= best) continue;
+            chosen = slot;
+            best = cost;
+        }
+        if (chosen >= 0) Desired[chosen] = id;
     }
 
     internal static void UpdateLocal(Span<uint> current, ReadOnlySpan<uint> desired,
@@ -222,41 +240,24 @@ internal sealed class PvpMarks
         => units.TryGetValue(id, out var unit) && unit.Player &&
            (unit.Dead || unit.Enemy && BeyondRange(unit.SpatialDistance));
 
-    private static bool HasForeignMark(uint id, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
-    {
-        for (var i = 0; i < actual.Length; i++)
-            if (actual[i] == id && owned[i] != id) return true;
-        return false;
-    }
-
-    private void Fill(List<PvpUnit> candidates, ReadOnlySpan<int> slots, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> owned)
+    private void Fill(List<PvpUnit> candidates, ReadOnlySpan<int> slots, ReadOnlySpan<uint> actual,
+        ReadOnlySpan<uint> owned, bool allowOverwrite)
     {
         var available = 0;
         foreach (var slot in slots)
-            if (Desired[slot] == 0 && Free(slot, actual, owned)) available++;
+            if (Desired[slot] == 0 && CanUse(slot, actual, owned, allowOverwrite)) available++;
         var limit = Math.Min(available, candidates.Count);
         // Keep slot numbers stable when the order changes within the selected group.
         for (var i = 0; i < limit; i++)
             foreach (var slot in slots)
-                if (Desired[slot] == 0 && owned[slot] == candidates[i].Id && Free(slot, actual, owned))
+                if (Desired[slot] == 0 && actual[slot] == candidates[i].Id)
                 {
                     Desired[slot] = candidates[i].Id;
                     break;
                 }
         for (var i = 0; i < limit; i++)
-        {
-            if (Desired.AsSpan().Contains(candidates[i].Id)) continue;
-            var chosen = -1;
-            foreach (var slot in slots)
-            {
-                if (Desired[slot] != 0 || !Free(slot, actual, owned)) continue;
-                if (chosen < 0) chosen = slot;
-                if (actual[slot] != 0) continue;
-                chosen = slot;
-                break;
-            }
-            if (chosen >= 0) Desired[chosen] = candidates[i].Id;
-        }
+            if (!Desired.AsSpan().Contains(candidates[i].Id))
+                Assign(candidates[i].Id, slots, actual, owned, allowOverwrite);
     }
 }
 
@@ -267,6 +268,7 @@ internal sealed class PvpMarkLedger
     private readonly long[] timestamps = new long[17];
     private readonly long[] retryAfter = new long[17];
     private readonly uint[] pending = new uint[17];
+    private readonly uint[] previous = new uint[17];
     private readonly long[] deadline = new long[17];
 
     internal void Observe(ReadOnlySpan<uint> actual, ReadOnlySpan<long> times, long now)
@@ -286,7 +288,8 @@ internal sealed class PvpMarkLedger
                 pending[i] = 0;
                 retryAfter[i] = 0;
             }
-            else if (now > deadline[i] || actual[i] != 0 && actual[i] != Owned[i])
+            // An overwritten sign can remain visible until the server confirms the replacement.
+            else if (now > deadline[i] || actual[i] != 0 && actual[i] != previous[i])
             {
                 pending[i] = 0;
                 retryAfter[i] = now + 3000;
@@ -294,8 +297,9 @@ internal sealed class PvpMarkLedger
         }
     }
 
-    internal void Sent(int slot, uint id, long now)
+    internal void Sent(int slot, uint id, long now, uint previousTarget = 0)
     {
+        previous[slot] = previousTarget;
         pending[slot] = id;
         deadline[slot] = now + 1500;
         retryAfter[slot] = now + (id == 0 ? 900 : 1500);
@@ -305,39 +309,41 @@ internal sealed class PvpMarkLedger
 
     internal void Defer(int slot, long now) => retryAfter[slot] = now + 1500;
 
-    internal int StopSource(int slot, uint target)
+    internal static int StopSource(int slot, uint target, ReadOnlySpan<uint> actual)
     {
         if (target == 0 || slot is not (2 or 3)) return -1;
-        return Owned[8] == target ? 8 : Owned[9] == target ? 9 : -1;
+        return actual[8] == target ? 8 : actual[9] == target ? 9 : -1;
     }
 
     internal int Next(ReadOnlySpan<uint> actual, ReadOnlySpan<uint> desired, long now,
-        IReadOnlyDictionary<uint, PvpUnit> units)
+        IReadOnlyDictionary<uint, PvpUnit> units, bool allowOverwrite = false)
     {
         // Convert an existing sign before reusing either slot or clearing another target.
         for (var i = 2; i <= 3; i++)
-            if (StopSource(i, desired[i]) >= 0 && CanChange(i, actual, desired, now, units)) return i;
+            if (StopSource(i, desired[i], actual) >= 0 && CanChange(i, actual, desired, now, units, allowOverwrite)) return i;
         ReadOnlySpan<int> order = [8, 9, 5, 6, 7, 4, 14, 15, 16, 0, 1, 2, 3, 10, 11, 12, 13];
         foreach (var i in order)
-            if (CanChange(i, actual, desired, now, units)) return i;
+            if (CanChange(i, actual, desired, now, units, allowOverwrite)) return i;
         return -1;
     }
 
     private bool CanChange(int i, ReadOnlySpan<uint> actual, ReadOnlySpan<uint> desired, long now,
-        IReadOnlyDictionary<uint, PvpUnit> units)
+        IReadOnlyDictionary<uint, PvpUnit> units, bool allowOverwrite)
     {
         if (now < retryAfter[i] || pending[i] != 0 || actual[i] == desired[i]) return false;
-        if (actual[i] != 0 && (actual[i] != Owned[i] || pending.AsSpan().Contains(actual[i]))) return false;
-        if (desired[i] == 0) return PvpMarks.ShouldClear(units, actual[i]);
-        if (pending.AsSpan().Contains(desired[i])) return false;
+        if (actual[i] != 0 && pending.AsSpan().Contains(actual[i])) return false;
+        if (desired[i] == 0) return actual[i] == Owned[i] && PvpMarks.ShouldClear(units, actual[i]);
+        if (!PvpMarks.CanUse(i, actual, Owned, allowOverwrite) || pending.AsSpan().Contains(desired[i])) return false;
         var other = actual.IndexOf(desired[i]);
-        return other < 0 || Owned[other] == desired[i] && pending[other] == 0 && now >= retryAfter[other];
+        return other < 0 || PvpMarks.CanUse(other, actual, Owned, allowOverwrite) &&
+            pending[other] == 0 && now >= retryAfter[other];
     }
 
     internal void Reset()
     {
         Array.Clear(Owned);
         Array.Clear(pending);
+        Array.Clear(previous);
         Array.Clear(retryAfter);
         Array.Clear(deadline);
         Array.Clear(timestamps);

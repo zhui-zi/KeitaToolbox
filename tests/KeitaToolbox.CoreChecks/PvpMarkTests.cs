@@ -232,7 +232,7 @@ public sealed class PvpMarkTests
     }
 
     [TestMethod]
-    public void ExistingMarksAreNeverStolenEvenFromMatchingTargets()
+    public void ExistingMarksAreProtectedByDefaultEvenOnMatchingTargets()
     {
         actual[8] = 99;
         actual[0] = 2;
@@ -245,6 +245,73 @@ public sealed class PvpMarkTests
         marks.Plan(self, [Actor(7, 31, 1000), Actor(8, 31, 900)], config, actual, owned);
         Assert.AreEqual(7u, marks.Desired[4]);
         Assert.AreEqual(8u, marks.Desired[14]);
+    }
+
+    [TestMethod]
+    public void OverwritePrefersEmptySlotsThenOwnedSlotsBeforePartySlots()
+    {
+        config.AllowOverwritePartyMarks = true;
+        actual[5] = 91;
+        actual[6] = owned[6] = 92;
+        var movers = new[] { Actor(2, 38, z: 5), Actor(3, 32, z: 10), Actor(4, 38, z: 15) };
+        foreach (var mover in movers) mover.Approach = 6;
+        marks.Plan(self, movers, config, actual, owned);
+        CollectionAssert.AreEqual(new uint[] { 4, 3, 2 }, marks.Desired[5..8]);
+        config.AllowOverwritePartyMarks = false;
+        marks.Plan(self, movers, config, actual, owned);
+        CollectionAssert.AreEqual(new uint[] { 0, 3, 2 }, marks.Desired[5..8]);
+    }
+
+    [TestMethod]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void ClusterChecksBothTheNumberAndTheTargetBeforeSending(bool numberInUse, bool targetMarked)
+    {
+        var ledger = new PvpMarkLedger();
+        var enemy = Actor(2);
+        config.Cluster = true;
+        var slot = config.ClusterSlot;
+        if (numberInUse) actual[slot] = 91;
+        if (targetMarked) actual[0] = enemy.Id;
+        marks.Plan(self, [enemy], config, actual, ledger.Owned, enemy.Id);
+        Assert.DoesNotContain(enemy.Id, marks.Desired);
+        config.AllowOverwritePartyMarks = true;
+        marks.Plan(self, [enemy], config, actual, ledger.Owned, enemy.Id);
+        Assert.AreEqual(enemy.Id, marks.Desired[slot]);
+        Assert.AreEqual(slot, ledger.Next(actual, marks.Desired, 1000, observed, allowOverwrite: true));
+        Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 1000, observed, allowOverwrite: false));
+    }
+
+    [TestMethod]
+    public void OverwriteOnlyClearsConfirmedReplacementsAndNeverClaimsMatchingPartyMarks()
+    {
+        var ledger = new PvpMarkLedger();
+        config.AllowOverwritePartyMarks = true;
+        var first = Actor(2, 34).Buff(1240);
+        var second = Actor(3, 34).Buff(1240);
+        actual[8] = 91;
+        actual[9] = first.Id;
+        marks.Plan(self, [first, second], config, actual, ledger.Owned);
+        Assert.AreEqual(first.Id, marks.Desired[9]);
+        Assert.AreEqual(second.Id, marks.Desired[8]);
+        Assert.AreEqual(8, ledger.Next(actual, marks.Desired, 1000, observed, allowOverwrite: true));
+        ledger.Sent(8, second.Id, 1000, actual[8]);
+        ledger.Observe(actual, times, 1100);
+        Assert.AreEqual(0u, ledger.Owned[8]);
+        Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 1200, observed, allowOverwrite: true));
+        actual[8] = second.Id;
+        ledger.Observe(actual, times, 1300);
+        Assert.AreEqual(second.Id, ledger.Owned[8]);
+        Assert.AreEqual(0u, ledger.Owned[9]);
+        first.Dead = second.Dead = true;
+        observed[first.Id] = first;
+        observed[second.Id] = second;
+        marks.Plan(self, [first, second], config, actual, ledger.Owned);
+        Assert.AreEqual(8, ledger.Next(actual, marks.Desired, 1400, observed, allowOverwrite: true));
+        actual[8] = 0;
+        ledger.Observe(actual, times, 1500);
+        Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 5000, observed, allowOverwrite: true));
     }
 
     [TestMethod]
@@ -429,18 +496,19 @@ public sealed class PvpMarkTests
         ledger.Observe(actual, times, 1200);
         marks.Plan(self, [samurai, Actor(3, 34).Buff(1240)], config, actual, ledger.Owned, lastSamuraiLb: releases, now: 1200);
         Assert.AreEqual(3, ledger.Next(actual, marks.Desired, 1200, observed));
-        Assert.AreEqual(9, ledger.StopSource(3, samurai.Id));
+        Assert.AreEqual(9, PvpMarkLedger.StopSource(3, samurai.Id, actual));
         Assert.AreEqual(3u, marks.Desired[9]);
         ledger.Sent(3, samurai.Id, 1200);
         Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 1600, observed));
         times[9]++;
         ledger.Observe(actual, times, 1800);
-        Assert.AreEqual(-1, ledger.StopSource(3, samurai.Id));
+        Assert.AreEqual(0u, ledger.Owned[9]);
         Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 2900, observed));
+        Assert.AreEqual(-1, ledger.Next(actual, marks.Desired, 6000, observed));
     }
 
     [TestMethod]
-    public void ZantetsukenOnlyConvertsAnOwnedStopAndNeverTakesTeammateNumbers()
+    public void ZantetsukenProtectsTeammateStopsAndAttackNumbersByDefault()
     {
         var samurai = Actor(2, 34).Buff(1240);
         var releases = new Dictionary<uint, long> { [2] = 2000 };
@@ -467,6 +535,22 @@ public sealed class PvpMarkTests
         samurai.Dead = true;
         Plan();
         Assert.DoesNotContain(samurai.Id, marks.Desired);
+    }
+
+    [TestMethod]
+    public void ZantetsukenCanConvertAPartyStopToAnOccupiedAttackNumberWhenAllowed()
+    {
+        var ledger = new PvpMarkLedger();
+        config.AllowOverwritePartyMarks = true;
+        var samurai = Actor(2, 34).Buff(1240);
+        actual[8] = samurai.Id;
+        actual[2] = 91;
+        actual[3] = 92;
+        marks.Plan(self, [samurai, Actor(3, 34).Buff(1240)], config, actual, ledger.Owned,
+            lastSamuraiLb: new Dictionary<uint, long> { [samurai.Id] = 2000 }, now: 2100);
+        Assert.AreEqual(samurai.Id, marks.Desired[2]);
+        Assert.AreEqual(2, ledger.Next(actual, marks.Desired, 2100, observed, allowOverwrite: true));
+        Assert.AreEqual(9, ledger.Next(actual, marks.Desired, 2100, observed, allowOverwrite: false));
     }
 
     [TestMethod]

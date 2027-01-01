@@ -91,7 +91,7 @@ internal sealed unsafe partial class PvpFeature
         else
         {
             Array.Clear(local);
-            if (readable && alive) ApplyMarks(desired, now);
+            if (readable && alive) ApplyMarks(desired, now, options.AllowOverwritePartyMarks);
         }
         if (!alive) return;
         spoken.Clear();
@@ -118,13 +118,13 @@ internal sealed unsafe partial class PvpFeature
         => actor.IsDead || Plugin.ObjectTable.LocalPlayer is { Address: not 0 } player &&
             PvpMarks.BeyondRange(Vector3.Distance(player.Position, actor.Position)) && IsEnemy(actor);
 
-    private void ApplyMarks(uint[] desired, long now)
+    private void ApplyMarks(uint[] desired, long now, bool allowOverwrite)
     {
         if (!Plugin.ClientState.IsPvPExcludingDen || InTransition || matchEnded) return;
-        var slot = markLedger.Next(actual, desired, now, combat.Units);
+        var slot = markLedger.Next(actual, desired, now, combat.Units, allowOverwrite);
         if (slot < 0) return;
         var id = desired[slot];
-        var source = markLedger.StopSource(slot, id);
+        var source = PvpMarkLedger.StopSource(slot, id, actual);
         if (now < nextMark && source < 0) return;
         var target = id == 0 ? actual[slot] : id;
         if (Plugin.ObjectTable.SearchById(target) is not IPlayerCharacter { Address: not 0 } actor ||
@@ -141,13 +141,13 @@ internal sealed unsafe partial class PvpFeature
         {
             if (changed) Plugin.Targets.Target = actor;
             if (Plugin.Targets.Target?.EntityId != target || !ReadMarks(now) ||
-                (source >= 0 && markLedger.Owned[source] != target) ||
-                markLedger.Next(actual, desired, now, combat.Units) != slot ||
+                (source >= 0 && actual[source] != target) ||
+                markLedger.Next(actual, desired, now, combat.Units, allowOverwrite) != slot ||
                 (id == 0 && (actual[slot] != target || !CanClearSign(actor)))) return;
             var operation = id == 0 ? "off" : PvpMarks.Commands[slot];
             if (TreasureForecastFeature.SendGameChatCommand($"/mk {operation} <t>", nativeOnly: true))
             {
-                markLedger.Sent(slot, id, now);
+                markLedger.Sent(slot, id, now, actual[slot]);
                 markStatus = id == 0 ? $"申请清除{PvpMarks.Names[slot]}" : $"申请标记{PvpMarks.Names[slot]}";
             }
             else markLedger.Defer(slot, now);

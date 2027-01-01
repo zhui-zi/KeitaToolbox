@@ -14,6 +14,7 @@ public sealed class PvpProfileTests
     {
         var p = new PvpSettings();
         p.Marks.Incoming = true;
+        p.Marks.AllowOverwritePartyMarks = true;
         p.Marks.Dancer.Send = true;
         p.Marks.Dancer.Command = "/echo {count}";
         p.Rotation.Mode = PvpRunMode.Manual;
@@ -29,6 +30,7 @@ public sealed class PvpProfileTests
         var loaded = PvpProfile.Parse(json);
         Assert.IsFalse(p.Paused);
         Assert.IsTrue(loaded.Pvp.Paused);
+        Assert.IsTrue(loaded.Pvp.Marks.AllowOverwritePartyMarks);
         Assert.IsTrue(loaded.Pvp.Marks.Dancer.Send);
         Assert.AreEqual("/echo {count}", loaded.Pvp.Marks.Dancer.Command);
         Assert.AreEqual(PvpRunMode.Manual, loaded.Pvp.Rotation.Mode);
@@ -174,6 +176,7 @@ public sealed class PvpProfileTests
              "Sync":{"Enabled":true,"Aoe":true},"Limit":{"Jobs":{"31":{"Hp":47},"19":{"UseGlobal":true}}}}
             """)!;
         Assert.IsTrue(p.Marks.LocalOnly);
+        Assert.IsFalse(p.Marks.AllowOverwritePartyMarks);
         Assert.IsFalse(p.Marks.Cluster || p.Assist.Sync || p.Assist.Aoe);
         Assert.AreEqual(PvpAoeMode.Full, p.Rotation.Aoe);
         Assert.AreEqual(25, p.Finish.SmitePercent);
