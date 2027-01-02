@@ -7,6 +7,54 @@ namespace KeitaToolbox.CoreChecks;
 public sealed class PvpRuntimeSafetyTests
 {
     [TestMethod]
+    public void IgnoringPluginConflictsOnlyLiftsTheAutomaticPause()
+    {
+        var settings = new PvpSettings { PauseWithOtherPlugins = true };
+        var plugins = new PvpPluginConflicts();
+        plugins.Update([("PvPSolver", "Solver")]);
+        Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
+        Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
+
+        plugins.Ignored = true;
+        Assert.IsFalse(settings.IsPaused(plugins.HasConflict));
+        Assert.IsTrue(settings.AllowsAutomation(plugins.HasConflict));
+        Assert.IsTrue(settings.PauseWithOtherPlugins);
+        Assert.AreEqual("Solver", plugins.Names);
+
+        settings.Paused = true;
+        Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
+        Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
+        settings.Paused = false;
+        settings.Rotation.Mode = PvpRunMode.Teach;
+        Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
+        plugins.Ignored = false;
+        Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
+    }
+
+    [TestMethod]
+    public void IgnoreTracksTheCurrentPluginIdsAcrossScans()
+    {
+        var plugins = new PvpPluginConflicts();
+        plugins.Update([("PvpAutoLb", "LB"), ("RotationSolver", "Rotation")]);
+        plugins.Ignored = true;
+        plugins.Update([("RotationSolver", "Rotation"), ("Unrelated", "Other"), ("PvpAutoLb", "LB")]);
+        Assert.IsFalse(plugins.HasConflict);
+        Assert.AreEqual("LB、Rotation", plugins.Names);
+
+        plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation")]);
+        Assert.IsTrue(plugins.HasConflict);
+        plugins.Ignored = true;
+        plugins.Update([]);
+        Assert.IsFalse(plugins.Ignored);
+        Assert.IsFalse(plugins.HasConflict);
+        plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation")]);
+        Assert.IsTrue(plugins.HasConflict);
+        plugins.Ignored = true;
+        plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation"), ("FFXIVPVPAuto", "Auto")]);
+        Assert.IsTrue(plugins.HasConflict);
+    }
+
+    [TestMethod]
     public void OnlyAcceptedFrameworkActionsAreObservedOnce()
     {
         Assert.IsFalse(PvpRuntimeSafety.CanObserve(false, false, true, false));

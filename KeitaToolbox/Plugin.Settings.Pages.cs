@@ -185,6 +185,8 @@ public sealed partial class Plugin
             pvpFeature.DrawSettings(scale, DrawBattlefieldSettings);
         else
         {
+            if (Config.MachinistTrigger.Enabled)
+                PvpFeature.DrawConflictPause(fallbackPvpConflicts);
             DrawBattlefieldSettings(scale);
             machinistTriggerFeature?.DrawSettings();
         }

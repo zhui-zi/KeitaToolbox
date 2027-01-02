@@ -1,7 +1,28 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace KeitaToolbox;
+
+internal sealed class PvpPluginConflicts
+{
+    private string[] ids = [];
+    internal string Names { get; private set; } = "";
+    internal bool Ignored;
+    internal bool HasConflict => ids.Length != 0 && !Ignored;
+
+    internal void Update(IEnumerable<(string Id, string Name)> loaded)
+    {
+        var matches = loaded.Where(p => p.Id is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or
+                "RotationSolver" or "RotationSolverReborn")
+            .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray();
+        var current = matches.Select(p => p.Id).ToArray();
+        if (!ids.SequenceEqual(current)) Ignored = false;
+        ids = current;
+        Names = string.Join("、", matches.Select(p => string.IsNullOrWhiteSpace(p.Name) ? p.Id : p.Name));
+    }
+}
 
 internal struct PvpRetry
 {

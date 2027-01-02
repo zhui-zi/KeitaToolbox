@@ -60,6 +60,7 @@ internal sealed unsafe partial class PvpFeature
                 edited = true;
             }
 
+            DrawConflictPause(conflicts);
             DrawNavigation();
             if (Environment.TickCount64 < noticeUntil) Plugin.DrawColoredWrapped(warning, notice);
             var visible = ImGui.BeginChild($"PvpBody{page}", new Vector2(0, 0), false);
@@ -117,6 +118,16 @@ internal sealed unsafe partial class PvpFeature
                 Plugin.Config.Save();
             }
         }
+    }
+
+    internal static void DrawConflictPause(PvpPluginConflicts plugins)
+    {
+        if (!Config.PauseWithOtherPlugins || plugins.Names.Length == 0) return;
+        ImGui.Checkbox("忽略本次冲突", ref plugins.Ignored);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("仅忽略当前列出的插件，不会解除「全部暂停」。\n冲突插件发生变化或工具箱重新加载后自动取消。");
+        ImGui.SameLine();
+        Plugin.DrawColoredWrapped(PluginUi.WarningColor, $"同时加载了 {plugins.Names}。");
     }
 
     private void DrawNavigation()
@@ -445,8 +456,11 @@ internal sealed unsafe partial class PvpFeature
     private void DrawOverview()
     {
         var c = Config;
-        if (conflicts.Length != 0)
-            Plugin.DrawColoredWrapped(warning, $"同时加载了 {conflicts}。请避免重复开启同一技能、标记或雷达。");
+        if (conflicts.Names.Length != 0)
+        {
+            var detected = c.PauseWithOtherPlugins ? "" : $"同时加载了 {conflicts.Names}。";
+            Plugin.DrawColoredWrapped(PluginUi.WarningColor, detected + "请避免重复开启同一技能、标记或雷达。");
+        }
         if (eventError || eventErrors != 0) Plugin.DrawColoredWrapped(warning, "技能事件读取异常，部分反制和同步可能延迟或不可用。");
         if (inputError) Plugin.DrawColoredWrapped(warning, "手动技能辅助未加载。选向与队友检查仅对工具箱出手生效。");
         Hint("点击功能进入对应设置。暂停时仍显示保存的开关状态。");
@@ -513,7 +527,8 @@ internal sealed unsafe partial class PvpFeature
     {
         var c = Config;
         Section("全局运行与诊断");
-        Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins);
+        if (Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins))
+            conflicts.Ignored = false;
         Toggle("逐帧扫描", ref c.FastScan);
         Toggle("记录技能请求到 Dalamud 日志", ref c.Log);
         Hint("绿点表示该类功能已开启，黄点表示暂停或待启动。输入 /ktb pvp help 查看命令。");

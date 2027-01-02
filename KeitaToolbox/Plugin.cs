@@ -70,7 +70,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private MachinistTriggerFeature? machinistTriggerFeature;
     private PvpFeature? pvpFeature;
     private long nextFallbackConflictCheck;
-    private bool fallbackPvpConflict;
+    private readonly PvpPluginConflicts fallbackPvpConflicts = new();
     private MapGearsetFeature? mapGearsetFeature;
     private OccultPotFeature? occultPotFeature;
     private VoidAetherFeature? voidAetherFeature;
@@ -324,14 +324,14 @@ public sealed partial class Plugin : IDalamudPlugin
         var now = Environment.TickCount64;
         if (pvp.PauseWithOtherPlugins && Config.MachinistTrigger.Enabled && now >= nextFallbackConflictCheck)
         {
-            fallbackPvpConflict = PvpFeature.FindConflicts().Length != 0;
+            PvpFeature.CheckConflicts(fallbackPvpConflicts);
             nextFallbackConflictCheck = now + 3000;
         }
 
-        if (pvp.AllowsAutomation(fallbackPvpConflict))
+        if (pvp.AllowsAutomation(fallbackPvpConflicts.HasConflict))
             machinistTriggerFeature.Update();
         else
-            machinistTriggerFeature.Suspend(pvp.IsPaused(fallbackPvpConflict) ? "已暂停" : "教学模式");
+            machinistTriggerFeature.Suspend(pvp.IsPaused(fallbackPvpConflicts.HasConflict) ? "已暂停" : "教学模式");
     }
 
     private void OpenMachinistSettings()

@@ -435,7 +435,7 @@ public sealed partial class Plugin
 
     private static bool IsAnyPvpFeatureEnabled() => PvpFeature.CountEnabledPages() > 0;
 
-    private bool IsPvpPaused => pvpFeature?.IsPaused ?? Config.Pvp.IsPaused(fallbackPvpConflict);
+    private bool IsPvpPaused => pvpFeature?.IsPaused ?? Config.Pvp.IsPaused(fallbackPvpConflicts.HasConflict);
 
     private static int BoolCount(bool value) => value ? 1 : 0;
 }

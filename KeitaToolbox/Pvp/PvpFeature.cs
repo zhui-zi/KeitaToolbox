@@ -36,7 +36,8 @@ internal sealed unsafe partial class PvpFeature : IDisposable
     private long nextScan, nextPrune, nextSelect, nextAction, nextPluginCheck, combatEndedAt;
     private bool active, matchEnded, inPvp, training, actionable, lastCombat, stopped, inCutscene;
     private Vector3 previousPosition;
-    private string conflicts = "", state = "等待进入 PvP", detail = "";
+    private readonly PvpPluginConflicts conflicts = new();
+    private string state = "等待进入 PvP", detail = "";
     private uint recommendation, recommendationTarget;
     private long recommendedAt;
     private int scanFailures;
@@ -115,14 +116,13 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         Plugin.Condition[ConditionFlag.WatchingCutscene] || Plugin.Condition[ConditionFlag.WatchingCutscene78] ||
         Plugin.Condition[ConditionFlag.RidingPillion] || Plugin.Condition[ConditionFlag.InFlight];
 
-    internal bool IsPaused => Config.IsPaused(conflicts.Length != 0);
+    internal bool IsPaused => Config.IsPaused(conflicts.HasConflict);
     internal bool IsRunning => active && actionable && !IsPaused;
-    private bool AllowsAutomation => Config.AllowsAutomation(conflicts.Length != 0);
+    private bool AllowsAutomation => Config.AllowsAutomation(conflicts.HasConflict);
 
-    internal static string FindConflicts() =>
-        string.Join("、", Plugin.PluginInterface.InstalledPlugins.Where(x => x.IsLoaded &&
-            x.InternalName is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or "RotationSolver" or "RotationSolverReborn")
-            .Select(x => x.Name));
+    internal static void CheckConflicts(PvpPluginConflicts plugins) =>
+        plugins.Update(Plugin.PluginInterface.InstalledPlugins.Where(p => p.IsLoaded)
+            .Select(p => (p.InternalName, p.Name)));
 
     private bool MachinistActive => job == 31 && Plugin.Config.MachinistTrigger.Enabled;
     private bool NeedCombat => requests.Active || MachinistActive || Config.Targets.Enabled || Config.Finish.Active || Config.Limit.Enabled || ManualAim ||
@@ -172,7 +172,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         if (now >= nextPluginCheck)
         {
             nextPluginCheck = now + 3000;
-            conflicts = FindConflicts();
+            CheckConflicts(conflicts);
             UpdateIpc();
         }
         if (InTransition || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player)

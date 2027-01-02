@@ -69,6 +69,7 @@ internal sealed unsafe partial class PvpFeature
             if (ImGui.Button("确认替换"))
             {
                 Plugin.Config.Pvp = restored;
+                conflicts.Ignored = false;
                 Plugin.Config.MachinistTrigger = preview.Machinist;
                 Plugin.Config.Save();
                 preview = null;
