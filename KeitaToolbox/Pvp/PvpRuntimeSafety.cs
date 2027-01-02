@@ -7,20 +7,42 @@ namespace KeitaToolbox;
 
 internal sealed class PvpPluginConflicts
 {
-    private string[] ids = [];
+    private string[] pendingIds = [];
+    internal (string Id, string Name)[] Detected { get; private set; } = [];
     internal string Names { get; private set; } = "";
-    internal bool Ignored;
-    internal bool HasConflict => ids.Length != 0 && !Ignored;
+    internal string PendingNames { get; private set; } = "";
+    internal bool IgnoreOnce;
+    internal bool HasConflict => pendingIds.Length != 0 && !IgnoreOnce;
 
-    internal void Update(IEnumerable<(string Id, string Name)> loaded)
+    internal static bool IsKnown(string id) => id is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or
+        "RotationSolver" or "RotationSolverReborn";
+
+    internal void Update(IEnumerable<(string Id, string Name)> loaded, IReadOnlySet<string>? ignoredIds = null)
     {
-        var matches = loaded.Where(p => p.Id is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or
-                "RotationSolver" or "RotationSolverReborn")
-            .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray();
-        var current = matches.Select(p => p.Id).ToArray();
-        if (!ids.SequenceEqual(current)) Ignored = false;
-        ids = current;
-        Names = string.Join("、", matches.Select(p => string.IsNullOrWhiteSpace(p.Name) ? p.Id : p.Name));
+        Detected = loaded.Where(p => IsKnown(p.Id)).DistinctBy(p => p.Id)
+            .OrderBy(p => p.Id, StringComparer.Ordinal)
+            .Select(p => (p.Id, string.IsNullOrWhiteSpace(p.Name) ? p.Id : p.Name)).ToArray();
+        Names = string.Join("、", Detected.Select(p => p.Name));
+        ApplyIgnores(ignoredIds);
+    }
+
+    internal void ApplyIgnores(IReadOnlySet<string>? ignoredIds)
+    {
+        var pending = Detected.Where(p => ignoredIds?.Contains(p.Id) != true).ToArray();
+        var current = pending.Select(p => p.Id).ToArray();
+        if (!pendingIds.SequenceEqual(current)) IgnoreOnce = false;
+        pendingIds = current;
+        PendingNames = string.Join("、", pending.Select(p => p.Name));
+    }
+
+    internal void SetAlwaysIgnored(HashSet<string> ignoredIds, string id, bool enabled)
+    {
+        if (!IsKnown(id)) return;
+        var keepTemporary = enabled && IgnoreOnce;
+        if (enabled) ignoredIds.Add(id);
+        else ignoredIds.Remove(id);
+        ApplyIgnores(ignoredIds);
+        if (keepTemporary && pendingIds.Length != 0) IgnoreOnce = true;
     }
 }
 

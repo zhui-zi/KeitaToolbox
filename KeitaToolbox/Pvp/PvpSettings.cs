@@ -12,6 +12,7 @@ public sealed class PvpSettings
     internal const int CurrentSchema = 2;
     public int Schema = CurrentSchema;
     public bool Paused, FastScan, Log, PauseWithOtherPlugins;
+    public HashSet<string> IgnoredPluginIds = new(StringComparer.Ordinal);
     public PvpMarkSettings Marks = new();
     public PvpLbSettings Limit = new();
     public PvpSurvival Survival = new();
@@ -32,6 +33,8 @@ public sealed class PvpSettings
     internal void Normalize()
     {
         Schema = CurrentSchema;
+        IgnoredPluginIds ??= new(StringComparer.Ordinal);
+        IgnoredPluginIds.RemoveWhere(id => !PvpPluginConflicts.IsKnown(id));
         Marks ??= new();
         Limit ??= new();
         Survival ??= new();

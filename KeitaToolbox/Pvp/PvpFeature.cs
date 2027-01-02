@@ -122,7 +122,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
 
     internal static void CheckConflicts(PvpPluginConflicts plugins) =>
         plugins.Update(Plugin.PluginInterface.InstalledPlugins.Where(p => p.IsLoaded)
-            .Select(p => (p.InternalName, p.Name)));
+            .Select(p => (p.InternalName, p.Name)), Config.IgnoredPluginIds);
 
     private bool MachinistActive => job == 31 && Plugin.Config.MachinistTrigger.Enabled;
     private bool NeedCombat => requests.Active || MachinistActive || Config.Targets.Enabled || Config.Finish.Active || Config.Limit.Enabled || ManualAim ||

@@ -15,7 +15,7 @@ public sealed class PvpRuntimeSafetyTests
         Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
         Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
 
-        plugins.Ignored = true;
+        plugins.IgnoreOnce = true;
         Assert.IsFalse(settings.IsPaused(plugins.HasConflict));
         Assert.IsTrue(settings.AllowsAutomation(plugins.HasConflict));
         Assert.IsTrue(settings.PauseWithOtherPlugins);
@@ -27,7 +27,7 @@ public sealed class PvpRuntimeSafetyTests
         settings.Paused = false;
         settings.Rotation.Mode = PvpRunMode.Teach;
         Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
-        plugins.Ignored = false;
+        plugins.IgnoreOnce = false;
         Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
     }
 
@@ -36,21 +36,72 @@ public sealed class PvpRuntimeSafetyTests
     {
         var plugins = new PvpPluginConflicts();
         plugins.Update([("PvpAutoLb", "LB"), ("RotationSolver", "Rotation")]);
-        plugins.Ignored = true;
+        plugins.IgnoreOnce = true;
         plugins.Update([("RotationSolver", "Rotation"), ("Unrelated", "Other"), ("PvpAutoLb", "LB")]);
         Assert.IsFalse(plugins.HasConflict);
         Assert.AreEqual("LB、Rotation", plugins.Names);
 
         plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation")]);
         Assert.IsTrue(plugins.HasConflict);
-        plugins.Ignored = true;
+        plugins.IgnoreOnce = true;
         plugins.Update([]);
-        Assert.IsFalse(plugins.Ignored);
+        Assert.IsFalse(plugins.IgnoreOnce);
         Assert.IsFalse(plugins.HasConflict);
         plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation")]);
         Assert.IsTrue(plugins.HasConflict);
-        plugins.Ignored = true;
+        plugins.IgnoreOnce = true;
         plugins.Update([("PvpAutoLb", "LB"), ("RotationSolverReborn", "Rotation"), ("FFXIVPVPAuto", "Auto")]);
+        Assert.IsTrue(plugins.HasConflict);
+    }
+
+    [TestMethod]
+    public void SavedIgnoresApplyByPluginIdAndCanBeRevokedImmediately()
+    {
+        var settings = new PvpSettings { PauseWithOtherPlugins = true };
+        var plugins = new PvpPluginConflicts();
+        var saved = settings.IgnoredPluginIds;
+        plugins.Update([("RotationSolver", "Rotation")], saved);
+        plugins.SetAlwaysIgnored(saved, "RotationSolver", true);
+        Assert.IsFalse(settings.IsPaused(plugins.HasConflict));
+        Assert.IsTrue(settings.PauseWithOtherPlugins);
+        Assert.IsFalse(plugins.IgnoreOnce);
+
+        plugins.Update([], saved);
+        plugins.Update([("RotationSolver", "Renamed"), ("RotationSolverReborn", "Rotation")], saved);
+        Assert.AreEqual("Rotation", plugins.PendingNames);
+        Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
+        plugins.SetAlwaysIgnored(saved, "RotationSolverReborn", true);
+        Assert.IsTrue(settings.AllowsAutomation(plugins.HasConflict));
+        settings.Paused = true;
+        Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
+        settings.Paused = false;
+        settings.Rotation.Mode = PvpRunMode.Teach;
+        Assert.IsFalse(settings.AllowsAutomation(plugins.HasConflict));
+
+        plugins.SetAlwaysIgnored(saved, "RotationSolver", false);
+        Assert.AreEqual("Renamed", plugins.PendingNames);
+        Assert.IsTrue(settings.IsPaused(plugins.HasConflict));
+    }
+
+    [TestMethod]
+    public void TemporaryAndSavedIgnoresRemainIndependent()
+    {
+        var plugins = new PvpPluginConflicts();
+        var saved = new HashSet<string>();
+        plugins.Update([("PvpAutoLb", "LB"), ("PvPSolver", "Solver")], saved);
+        plugins.IgnoreOnce = true;
+        plugins.SetAlwaysIgnored(saved, "PvpAutoLb", true);
+        Assert.IsTrue(plugins.IgnoreOnce);
+        Assert.IsFalse(plugins.HasConflict);
+        plugins.Update([("PvPSolver", "Solver")], saved);
+        Assert.IsFalse(plugins.HasConflict);
+        plugins.Update([("PvpAutoLb", "LB"), ("PvPSolver", "Solver"), ("FFXIVPVPAuto", "Auto")], saved);
+        Assert.IsTrue(plugins.HasConflict);
+        Assert.IsFalse(plugins.IgnoreOnce);
+        Assert.IsTrue(saved.SetEquals(["PvpAutoLb"]));
+        plugins.Update([], saved);
+        plugins.SetAlwaysIgnored(saved, "PvpAutoLb", false);
+        plugins.Update([("PvpAutoLb", "LB")], saved);
         Assert.IsTrue(plugins.HasConflict);
     }
 

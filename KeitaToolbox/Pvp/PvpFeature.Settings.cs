@@ -122,12 +122,50 @@ internal sealed unsafe partial class PvpFeature
 
     internal static void DrawConflictPause(PvpPluginConflicts plugins)
     {
-        if (!Config.PauseWithOtherPlugins || plugins.Names.Length == 0) return;
-        ImGui.Checkbox("忽略本次冲突", ref plugins.Ignored);
+        if (!Config.PauseWithOtherPlugins || plugins.Detected.Length == 0) return;
+        var rightEdge = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        if (plugins.PendingNames.Length != 0)
+        {
+            ImGui.Checkbox("忽略本次冲突", ref plugins.IgnoreOnce);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("仅忽略当前冲突，不会解除「全部暂停」。\n冲突插件发生变化或工具箱重新加载后自动取消。");
+            ImGui.SameLine();
+        }
+        if (plugins.Detected.Length == 1)
+            DrawAlwaysIgnore(plugins, plugins.Detected[0].Id, "始终忽略");
+        else
+        {
+            if (ImGui.Button("始终忽略…")) ImGui.OpenPopup("IgnoredPlugins");
+            if (ImGui.BeginPopup("IgnoredPlugins"))
+            {
+                try
+                {
+                    ImGui.TextDisabled("勾选后不再因该插件自动暂停");
+                    foreach (var (id, name) in plugins.Detected)
+                        DrawAlwaysIgnore(plugins, id, name == id ? name : $"{name}（{id}）");
+                }
+                finally { ImGui.EndPopup(); }
+            }
+        }
+        var allIgnored = plugins.PendingNames.Length == 0;
+        var message = allIgnored ? $"已忽略 {plugins.Names}。" : $"同时加载了 {plugins.PendingNames}。";
+        if (rightEdge - ImGui.GetItemRectMax().X >= ImGui.CalcTextSize(message).X + ImGui.GetStyle().ItemSpacing.X)
+            ImGui.SameLine();
+        if (allIgnored) Hint(message);
+        else Plugin.DrawColoredWrapped(PluginUi.WarningColor, message);
+    }
+
+    private static void DrawAlwaysIgnore(PvpPluginConflicts plugins, string id, string label)
+    {
+        var saved = Config.IgnoredPluginIds;
+        var ignore = saved.Contains(id);
+        if (ImGui.Checkbox($"{label}##AlwaysIgnore{id}", ref ignore))
+        {
+            plugins.SetAlwaysIgnored(saved, id, ignore);
+            Plugin.Config.Save();
+        }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("仅忽略当前列出的插件，不会解除「全部暂停」。\n冲突插件发生变化或工具箱重新加载后自动取消。");
-        ImGui.SameLine();
-        Plugin.DrawColoredWrapped(PluginUi.WarningColor, $"同时加载了 {plugins.Names}。");
+            ImGui.SetTooltip($"只对 {id} 生效，重启后保留。可在「全局设置」中取消。");
     }
 
     private void DrawNavigation()
@@ -456,9 +494,9 @@ internal sealed unsafe partial class PvpFeature
     private void DrawOverview()
     {
         var c = Config;
-        if (conflicts.Names.Length != 0)
+        if (conflicts.PendingNames.Length != 0)
         {
-            var detected = c.PauseWithOtherPlugins ? "" : $"同时加载了 {conflicts.Names}。";
+            var detected = c.PauseWithOtherPlugins ? "" : $"同时加载了 {conflicts.PendingNames}。";
             Plugin.DrawColoredWrapped(PluginUi.WarningColor, detected + "请避免重复开启同一技能、标记或雷达。");
         }
         if (eventError || eventErrors != 0) Plugin.DrawColoredWrapped(warning, "技能事件读取异常，部分反制和同步可能延迟或不可用。");
@@ -528,7 +566,14 @@ internal sealed unsafe partial class PvpFeature
         var c = Config;
         Section("全局运行与诊断");
         if (Toggle("检测到其他 PvP 战斗插件时暂停", ref c.PauseWithOtherPlugins))
-            conflicts.Ignored = false;
+            conflicts.IgnoreOnce = false;
+        if (c.IgnoredPluginIds.Count != 0)
+        {
+            ImGui.Indent();
+            foreach (var id in c.IgnoredPluginIds.Order(StringComparer.Ordinal))
+                DrawAlwaysIgnore(conflicts, id, $"始终忽略 {id}");
+            ImGui.Unindent();
+        }
         Toggle("逐帧扫描", ref c.FastScan);
         Toggle("记录技能请求到 Dalamud 日志", ref c.Log);
         Hint("绿点表示该类功能已开启，黄点表示暂停或待启动。输入 /ktb pvp help 查看命令。");

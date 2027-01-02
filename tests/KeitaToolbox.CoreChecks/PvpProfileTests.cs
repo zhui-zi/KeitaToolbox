@@ -10,6 +10,44 @@ namespace KeitaToolbox.CoreChecks;
 public sealed class PvpProfileTests
 {
     [TestMethod]
+    public void OnlySavedPluginIgnoresSurviveReloadAndProfileRestore()
+    {
+        var settings = new PvpSettings { PauseWithOtherPlugins = true };
+        var plugins = new PvpPluginConflicts();
+        plugins.Update([("PvPSolver", "Solver"), ("PvpAutoLb", "LB")], settings.IgnoredPluginIds);
+        plugins.SetAlwaysIgnored(settings.IgnoredPluginIds, "PvPSolver", true);
+        plugins.IgnoreOnce = true;
+
+        var reloaded = JsonConvert.DeserializeObject<PvpSettings>(JsonConvert.SerializeObject(settings))!;
+        var restored = PvpProfile.Parse(new PvpProfile(settings, new()).ToJson()).Pvp;
+        Assert.IsFalse(reloaded.Paused);
+        Assert.IsTrue(restored.Paused);
+        foreach (var config in new[] { reloaded, restored })
+        {
+            Assert.IsTrue(config.PauseWithOtherPlugins);
+            Assert.IsTrue(config.IgnoredPluginIds.SetEquals(["PvPSolver"]));
+            var fresh = new PvpPluginConflicts();
+            fresh.Update([("PvPSolver", "New name")], config.IgnoredPluginIds);
+            Assert.IsFalse(fresh.HasConflict);
+            fresh.Update([("PvPSolver", "New name"), ("PvpAutoLb", "LB")], config.IgnoredPluginIds);
+            Assert.IsTrue(fresh.HasConflict);
+            Assert.AreEqual("LB", fresh.PendingNames);
+        }
+    }
+
+    [TestMethod]
+    public void OldSettingsHaveNoSavedIgnoresAndUnknownPluginsAreDiscarded()
+    {
+        var old = JsonConvert.DeserializeObject<PvpSettings>("""{"Schema":2,"PauseWithOtherPlugins":true}""")!;
+        Assert.IsEmpty(old.IgnoredPluginIds);
+        Assert.IsTrue(old.IsPaused(hasConflict: true));
+        var settings = JsonConvert.DeserializeObject<PvpSettings>("""
+            {"IgnoredPluginIds":["PvPSolver","PvPSolver","Unknown","*","",null]}
+            """)!;
+        Assert.IsTrue(settings.IgnoredPluginIds.SetEquals(["PvPSolver"]));
+    }
+
+    [TestMethod]
     public void ProfileRetainsUserOptionsAndRequiresResume()
     {
         var p = new PvpSettings();
