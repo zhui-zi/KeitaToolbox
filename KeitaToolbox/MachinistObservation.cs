@@ -49,6 +49,8 @@ internal struct MchEffects()
 
     internal void Add(uint id, int remainingMs, int stacks, uint source, MchArena arena)
     {
+        // A newly applied Overheat can report its 5 s duration (up to 10 s when extended) with a negative sign.
+        if (id == 3149 && remainingMs is >= -10000 and <= -5000) remainingMs = -remainingMs;
         remainingMs = Math.Max(0, remainingMs);
         if (id is 3139 or 3145 && remainingMs == 0) remainingMs = int.MaxValue;
         switch (id)

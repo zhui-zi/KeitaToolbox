@@ -2,6 +2,7 @@
 
 ## Architecture
 - `KeitaToolbox/`: Dalamud CN plugin (`net10.0`, `Dalamud.CN.NET.Sdk/15.0.0`, ImGui 1.89 bindings via `Dalamud.Bindings.ImGui`).
+- PvP: `PvpRotation.cs` evaluates Auto fallback per skill through `PvpCombat.SelectTarget` and the same native readiness checks. Keep manual targets, ground placement and multi-hit optimization separate. `MchEffects.Add` owns signed Overheat normalization for both scans.
 - Settings UI architecture:
   - `SettingsNavigationPolicy.cs`: Pure navigation descriptors (`SettingsPageId`, sidebar groups, tabs), global search catalog and ranking, command reference entries, and toggle label formatting (unit-tested in `tests/KeitaToolbox.CoreChecks`).
   - `PluginUi.cs`: Theme-aware (dark/light + frosted blur safe) ImGui component library (`BeginFeatureCard`, `DrawSectionHeader`, `DrawStatusBanner`, `DrawCommandPills`, pills, DPI scaling helpers).

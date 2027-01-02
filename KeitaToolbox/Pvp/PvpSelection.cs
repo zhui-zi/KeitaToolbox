@@ -18,7 +18,7 @@ internal static class PvpSelection
 
     internal static PvpUnit? Best(IReadOnlyList<PvpUnit> enemies, PvpTargetSettings cfg, uint current, float range,
         bool filterHp, bool ignoreImmunity = false, Func<PvpUnit, bool>? filter = null, PvpUnit? viewer = null,
-        bool pierceGuard = false)
+        bool pierceGuard = false, Func<PvpUnit, bool>? reachable = null)
     {
         PvpUnit? best = null;
         var priority = int.MaxValue;
@@ -37,6 +37,8 @@ internal static class PvpSelection
             if (rank < priority || rank == priority && (score < bestScore ||
                 score == bestScore && (best == null || e.Id == current || best.Id != current && e.Id < best.Id)))
             {
+                // Only ask the client about candidates that can beat the best reachable one.
+                if (reachable != null && !reachable(e)) continue;
                 priority = rank;
                 best = e;
                 bestScore = score;

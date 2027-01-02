@@ -421,14 +421,15 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             {
                 var id = s.StatusId;
                 if (id == 0) continue;
-                var remaining = MathF.Max(0, s.RemainingTime);
+                var seconds = s.RemainingTime;
                 var stacks = s.Param & 255;
+                unit.Effects.Add(id, (int)(seconds * 1000), stacks, s.SourceId, combat.Arena);
+                var remaining = id == 3149 ? unit.Effects.OverheatMs / 1000f : MathF.Max(0, seconds);
                 var own = s.SourceId == character;
                 if (own && !harmful.ContainsKey(id))
                     harmful[id] = Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Status>().TryGetRow(id, out var status) && status.StatusCategory == 2;
                 var debuff = own && harmful.GetValueOrDefault(id);
                 unit.Statuses.Add(new(id, s.SourceId, remaining, stacks, debuff));
-                unit.Effects.Add(id, (int)(remaining * 1000), stacks, s.SourceId, combat.Arena);
                 if (debuff && remaining > 0 && remaining <= Config.Targets.StickySeconds) unit.Sticky = true;
             }
         }

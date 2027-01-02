@@ -16,6 +16,8 @@ Item Collection tracks equipment, weapon stages, materials, unlocks, and logs. I
 
 Use `/ktb pvp help` for commands. The PvP panel groups job rotations, target selection, survival actions, finishers, limit breaks, and party coordination. Teaching mode shows recommendations without submitting actions.
 
+- **Auto rotation**: If a skill cannot hit the preferred enemy, Auto retries that skill using the configured target priorities. Manual targeting stays locked. The low-HP weaponskill and spell reserve requires automatic Recuperate and its healing conditions. During Overheat, Analysis gives a usable tool priority over Blazing Shot without blocking the shot when the tool cannot fire.
+
 Select a status in the PvP overview to open its settings. Rear alerts follow the camera. Automatic signs apply within 30 yalms. The toolbox clears its own signs on death or beyond 40 yalms and can transfer numbers directly. When a marked Samurai uses Zantetsuken, Ignore 1 or 2 changes to Attack 3 or 4.
 
 The radar supports world, area map, minimap, and Crystalline Conflict overlays. Frontline job icons use white strokes with a faction glow. The Maelstrom uses coral red, the Twin Adder uses warm gold, and the Immortal Flames use sky blue. Frontline scores and objective timers depend on visible game data.

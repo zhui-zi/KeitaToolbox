@@ -153,9 +153,13 @@ internal sealed partial class PvpCombat
             return emergency ?? (ally != null ? Stage(job.Healing, false, true, 0, Self, ally, options) : null);
         }
         if (Self.Job == 30 && Self.Has(1316))
-            return Settings.Rotation.Disabled.Contains(29503) || options.DisabledSkills.Contains(29503) ||
-                target.Chiten && Settings.Targets.AvoidChiten || Adjust(29500) != 29503
-                ? null : Check(new(29503, target, "隐遁追击"));
+        {
+            if (Settings.Rotation.Disabled.Contains(29503) || options.DisabledSkills.Contains(29503) || Adjust(29500) != 29503)
+                return null;
+            var strike = new PvpIntent(29503, target, "隐遁追击");
+            if (Mode == PvpRunMode.Auto) return HoldGcd ? null : AutoHit(strike, Describe(29503));
+            return target.Chiten && Settings.Targets.AvoidChiten ? null : Check(strike);
+        }
 
         var gcd = HoldGcd ? null : Stage(job.Weaponskills, false, false, 0, target, ally, options);
         return Stage(job.Emergency, true, false, gcd?.Action ?? 0, target, ally, options)
@@ -185,14 +189,17 @@ internal sealed partial class PvpCombat
         PvpUnit? injured, PvpJobOptions options, bool supportOnly = false)
     {
         var cfg = Settings.Rotation;
+        PvpIntent? deferredShot = null;
         for (var i = 0; i < actions.Length; i++)
         {
-            var id = actions[i];
+            var row = actions[i];
+            if (deferredShot != null && row is not (>= 29405 and <= 29408)) continue;
+            var id = row;
             if (supportOnly && id is not (29066 or 29227 or 29400)) continue;
             var shortRangeOnly = PvpRotation.Moves(id) && !(cfg.Movement || options.AllowMovement || id == 29532 && options.Dash);
             if (cfg.Disabled.Contains(id) || options.DisabledSkills.Contains(id) || !cfg.Burst && PvpRotation.Burst(id) ||
                 PvpRotation.Role(id) && (!cfg.RoleActions || !options.RoleActions) ||
-                shortRangeOnly && (target.Distance > 5 || id == 29399) ||
+                shortRangeOnly && id == 29399 ||
                 PvpRotation.RequiresSwap(id) && Adjust(PvpRotation.Button(id)) != id) continue;
             var fallback = id is 39168 or 29393 && actions.AsSpan(0, i).Contains(id);
             if (!Condition(id, fallback, next, emergency, healing, target, injured, options)) continue;
@@ -229,35 +236,55 @@ internal sealed partial class PvpCombat
                 destination = partner;
             }
 
-            if (shape.Hostile && !support)
-            {
-                if (target.Guard && !PvpRotation.IgnoresGuard(id) ||
-                    target.Immune && !cfg.IgnoreImmune.Contains(Self.Job) ||
-                    Settings.Targets.AvoidChiten && target.Chiten) continue;
-            }
+            var autoAim = Mode == PvpRunMode.Auto && shape.Hostile && !support && !shape.Ground;
+            if (!autoAim && (shortRangeOnly && target.Distance > 5 || shape.Hostile && !support && !Attackable(target, id)))
+                continue;
             var hostileArea = !support && shape.EnemyArea && !(id == 29483 && emergency);
+            if (hostileArea && (cfg.Aoe == PvpAoeMode.Off || cfg.Aoe == PvpAoeMode.Cleave && !shape.Hostile)) continue;
+            var minimum = hostileArea ? options.MinTargets.GetValueOrDefault(id, cfg.AoeCounts.GetValueOrDefault(id, 1)) : 0;
+            var optimize = hostileArea && Mode != PvpRunMode.Manual && (shape.Ground || minimum > 1);
             Vector3? ground = shape.Ground ? shape.Range == 0 ? Self.Position : destination.Position : null;
-            if (hostileArea)
+            if (optimize)
             {
-                if (cfg.Aoe == PvpAoeMode.Off || cfg.Aoe == PvpAoeMode.Cleave && !shape.Hostile) continue;
-                var minimum = options.MinTargets.GetValueOrDefault(id, cfg.AoeCounts.GetValueOrDefault(id, 1));
-                if (Mode != PvpRunMode.Manual && (shape.Ground || minimum > 1))
-                {
-                    var aim = PvpAoe.Solve(Self, Enemies, shape, minimum, 5, e =>
-                        (!Settings.Targets.AvoidChiten || !e.Chiten) && (!e.Immune || cfg.IgnoreImmune.Contains(Self.Job)) &&
-                        (!e.Guard || PvpRotation.IgnoresGuard(id)) && Visible(e),
-                        plan => (!shortRangeOnly || plan.Target.Distance <= 5) &&
-                            Ready(new(id, shape.Hostile ? plan.Target : destination, "职业循环", plan.Point)));
-                    if (aim == null) continue;
-                    if (shape.Hostile) destination = aim.Value.Target;
-                    ground = aim.Value.Point;
-                }
-                else if (!HitsEnough(shape, target, minimum)) continue;
+                var aim = PvpAoe.Solve(Self, Enemies, shape, minimum, 5, e => Attackable(e, id) && Visible(e),
+                    plan => (!shortRangeOnly || plan.Target.Distance <= 5) &&
+                        Ready(new(id, shape.Hostile ? plan.Target : destination, "职业循环", plan.Point)));
+                if (aim == null) continue;
+                if (shape.Hostile) destination = aim.Value.Target;
+                ground = aim.Value.Point;
             }
-            if (Check(new(id, destination, "职业循环", ground, Mode == PvpRunMode.Auto && destination.Enemy)) is { } move)
-                return move;
+            else if (!autoAim && hostileArea && !HitsEnough(shape, target, minimum)) continue;
+
+            var move = new PvpIntent(id, destination, "职业循环", ground, Mode == PvpRunMode.Auto && destination.Enemy);
+            var usable = autoAim && !optimize
+                ? AutoHit(move, shape, shortRangeOnly, minimum,
+                    e => Condition(row, fallback, next, emergency, healing, e, injured, options))
+                : Check(move);
+            if (usable == null) continue;
+
+            // Analysis only defers a usable shot to a tool that passes the same rotation checks.
+            if (id == 41468 && Self.Has(3158)) deferredShot = usable;
+            else return usable;
         }
-        return null;
+        return deferredShot;
+    }
+
+    private bool Attackable(PvpUnit e, uint id) => (!e.Guard || PvpRotation.IgnoresGuard(id)) &&
+        (!e.Immune || Settings.Rotation.IgnoreImmune.Contains(Self.Job)) && (!Settings.Targets.AvoidChiten || !e.Chiten);
+
+    private PvpIntent? AutoHit(PvpIntent move, PvpShape shape, bool shortRangeOnly = false, int minimum = 0,
+        Func<PvpUnit, bool>? condition = null)
+    {
+        bool CanHit(PvpUnit e) => (!shortRangeOnly || e.Distance <= 5) &&
+            (shape.Range <= 0 || e.Distance <= shape.Range + Self.Radius + e.Radius) && Attackable(e, move.Action) &&
+            (minimum == 0 || HitsEnough(shape, e, minimum)) && Ready(move with { Target = e });
+
+        if (shape.Id == 0) return null;
+        if ((!Settings.Targets.LineOfSight || Visible(move.Target)) && CanHit(move.Target)) return move;
+        if (Enemies.Count < 2 || Cooling(move.Action) && Charges(move.Action) == 0) return null;
+        var other = SelectTarget(e => e.Id != move.Target.Id && (condition == null || condition(e)) && CanHit(e),
+            PvpRotation.IgnoresGuard(move.Action));
+        return other == null ? null : move with { Target = other };
     }
 
     private bool HitsEnough(PvpShape shape, PvpUnit target, int minimum)
@@ -265,8 +292,7 @@ internal sealed partial class PvpCombat
         var hits = 0;
         var origin = shape.FromSelf ? Self : target;
         foreach (var e in Enemies)
-            if (e.Available && e.Enemy && MathF.Abs(e.Height - origin.Height) <= 5 && (!Settings.Targets.AvoidChiten || !e.Chiten) &&
-                (!e.Guard || PvpRotation.IgnoresGuard(shape.Id)) && (!e.Immune || Settings.Rotation.IgnoreImmune.Contains(Self.Job)) &&
+            if (e.Available && e.Enemy && MathF.Abs(e.Height - origin.Height) <= 5 && Attackable(e, shape.Id) &&
                 PvpGeometry.Hits(target.Xz - Self.Xz, e.Xz - origin.Xz, shape.Type,
                     shape.Radius, shape.Width) && Visible(e) && ++hits >= minimum) return true;
         return false;
@@ -379,8 +405,8 @@ internal sealed partial class PvpCombat
             29420 => Has(3160),
             29414 => next is >= 29405 and <= 29408 && !Has(3158),
             29409 => Has(3149),
-            41468 => Has(3149) && !Has(3158),
-            >= 29405 and <= 29408 => Has(id - 29405 + 3150),
+            41468 => Has(3149) && Adjust(29402) == id,
+            >= 29405 and <= 29408 => Has(id - 29405 + 3150) && Adjust(29405) == id,
             29404 => !Has(3149),
             41476 => InCombat,
             41480 => Has(4317) && (Has(3212) || Has(3213) || Has(3381)),

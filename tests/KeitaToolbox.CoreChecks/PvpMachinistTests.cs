@@ -120,6 +120,23 @@ public sealed class PvpMachinistTests
     }
 
     [TestMethod]
+    [DataRow(-5000, 5000)]
+    [DataRow(-10000, 10000)]
+    [DataRow(4821, 4821)]
+    [DataRow(0, 0)]
+    [DataRow(-10, 0)]
+    [DataRow(-10001, 0)]
+    [DataRow(int.MinValue, 0)]
+    public void OnlyPendingOverheatUsesSignedApplicationDuration(int duration, int expected)
+    {
+        var effects = new MchEffects();
+        effects.Add(3149, duration, 1, 1, MchArena.Frontline);
+        Assert.AreEqual(expected, effects.OverheatMs);
+        effects.Add(3158, -5000, 1, 1, MchArena.Frontline);
+        Assert.AreEqual(0, effects.AnalysisMs);
+    }
+
+    [TestMethod]
     public void ExpiredAnalysisNeitherBlocksPreparationNorConfirmsIt()
     {
         var effects = new MchEffects();

@@ -325,6 +325,7 @@ public sealed class PvpDecisionTests
     {
         var b = Rotation(24, 29228);
         b.Self.Hp = 1000;
+        b.Settings.Survival.Recuperate = true;
         Assert.IsTrue(b.HoldGcd);
         Assert.AreEqual(29228u, b.Rotate()?.Action);
         var friend = Actor(3, enemy: false).Buff(2027);

@@ -227,8 +227,10 @@ internal sealed unsafe partial class PvpFeature
             Toggle("防御中跳过自愈", ref s.SkipHealGuard);
             Toggle("不死救赎期间保留自愈", ref s.SkipHealWalking);
             if (s.SkipHealWalking) Integer("结束前提前恢复", ref s.HealAdvance, 0, 10000, "%d 毫秒");
-            Toggle("含护盾血量低于 50% 且魔力至少 2000 时暂缓战技和魔法", ref s.HoldGcd);
-            if (s.HoldGcd && !s.Recuperate) Hint("已保留自愈时机。自动自愈关闭时，请手动回复。");
+            Toggle("为自动自愈暂缓战技和魔法", ref s.HoldGcd);
+            if (s.HoldGcd) Hint(s.Recuperate
+                ? "含护盾血量低于 50%、魔力至少 2000 且符合自愈条件时生效。能力技不受影响。"
+                : "自动自愈已关闭，不会暂缓战技和魔法。");
             Section("军用圣灵药");
             Toggle("自动使用军用圣灵药", ref s.Elixir);
             Percent("军用圣灵药体力线", ref s.ElixirHp, 0);

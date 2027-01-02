@@ -183,7 +183,7 @@ public sealed class PvpRotationTests
     }
 
     [TestMethod]
-    public void NextActionRechecksTargetAndManualHealingReserve()
+    public void NextActionRechecksTargetAndAutoHealingReserve()
     {
         var b = Battle(22, Actor(2), Actor(3));
         b.Mode = PvpRunMode.Manual;
@@ -199,6 +199,8 @@ public sealed class PvpRotationTests
         b.Self.Hp = 29999;
         b.Self.Mp = 2000;
         Assert.IsFalse(b.Settings.Survival.Recuperate);
+        Assert.AreEqual(3u, b.Requested(request)?.Target.Id);
+        b.Settings.Survival.Recuperate = true;
         Assert.IsNull(b.Requested(request));
         b.Self.Mp = 1999;
         Assert.AreEqual(3u, b.Requested(request)?.Target.Id);

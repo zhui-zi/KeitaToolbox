@@ -203,7 +203,7 @@ internal sealed partial class PvpCombat
         if (move.Reason == "减益反制") reacted[move.Target] = move.Time + Settings.Survival.Reapply * 1000L;
     }
 
-    internal PvpUnit? SelectTarget()
+    internal PvpUnit? SelectTarget(Func<PvpUnit, bool>? reachable = null, bool allowGuard = true)
     {
         var cfg = Settings.Targets;
         if (Mode == PvpRunMode.Manual)
@@ -211,15 +211,16 @@ internal sealed partial class PvpCombat
         var radius = cfg.Enabled ? cfg.Range : PvpJobs.Melee(Self.Job) ? 20 : 25;
         var ignore = Settings.Rotation.IgnoreImmune.Contains(Self.Job);
         var best = PvpSelection.Best(Enemies, cfg, Current, radius, cfg.Enabled, ignore,
-            cfg.LineOfSight ? Visible : null, Self);
-        if (best != null || cfg.Enabled || Mode == PvpRunMode.Off) return best;
+            cfg.LineOfSight ? Visible : null, Self, reachable: reachable);
+        if (best != null || cfg.Enabled || Mode == PvpRunMode.Off || !allowGuard) return best;
         return PvpSelection.Best(Enemies, cfg, Current, radius, false, ignore,
-            cfg.LineOfSight ? Visible : null, Self, true);
+            cfg.LineOfSight ? Visible : null, Self, true, reachable);
     }
 
     internal bool GuardLocked => Settings.Survival.LockGuard && Self.Guard;
     internal bool ActionLocked => GuardLocked || Self.Has(4096) || Self.Has(3162);
-    internal bool HoldGcd => Settings.Survival.HoldGcd && Self.Mp >= 2000 && Self.EffectivePercent < 50;
+    internal bool HoldGcd => Arena != MchArena.Training && Settings.Survival is { HoldGcd: true, Recuperate: true } s &&
+        Self.EffectivePercent < 50 && Threats.NeedHeal(Self, s, Now);
 
     private PvpIntent? Check(PvpIntent move) => Ready(move) ? move : null;
 
