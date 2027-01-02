@@ -69,8 +69,10 @@ public sealed partial class Plugin : IDalamudPlugin
     private AdvancedToolsFeature? advancedToolsFeature;
     private MachinistTriggerFeature? machinistTriggerFeature;
     private PvpFeature? pvpFeature;
-    private long nextFallbackConflictCheck;
-    private readonly PvpPluginConflicts fallbackPvpConflicts = new();
+    private long nextPvpPluginCheck;
+    private volatile bool pvpPluginsChanged;
+    internal static PvpPluginConflicts PvpPlugins { get; } = new();
+    internal static PvpAvailability PvpAccess => PvpPlugins.Access;
     private MapGearsetFeature? mapGearsetFeature;
     private OccultPotFeature? occultPotFeature;
     private VoidAetherFeature? voidAetherFeature;
@@ -165,6 +167,8 @@ public sealed partial class Plugin : IDalamudPlugin
         portraitFeature = CreateFeature(
             "portrait gear synchronization",
             () => new PortraitGearSyncFeature());
+        PluginInterface.ActivePluginsChanged += OnActivePluginsChanged;
+        RefreshPvpPlugins();
         advancedToolsFeature = CreateFeature(
             "advanced tools",
             () => new AdvancedToolsFeature());
@@ -236,6 +240,7 @@ public sealed partial class Plugin : IDalamudPlugin
         TryCleanup("floating button draw event", () => PluginInterface.UiBuilder.Draw -= DrawFloatingButton);
         TryCleanup("settings draw event", () => PluginInterface.UiBuilder.Draw -= DrawWindow);
         TryCleanup("framework update event", () => Framework.Update -= OnFrameworkUpdate);
+        TryCleanup("plugin change event", () => PluginInterface.ActivePluginsChanged -= OnActivePluginsChanged);
 
         DisposeFeature(verificationMonitorFeature, "plugin verification monitor");
         DisposeFeature(outOnALimbFeature, "Out on a Limb automation");
@@ -298,6 +303,7 @@ public sealed partial class Plugin : IDalamudPlugin
     {
         try
         {
+            RefreshPvpPlugins();
             Scheduler.Update();
             advancedToolsFeature?.UpdateMouseTeleport();
             advancedToolsFeature?.UpdatePartyBuffs();
@@ -315,23 +321,32 @@ public sealed partial class Plugin : IDalamudPlugin
         }
     }
 
+    private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _) => pvpPluginsChanged = true;
+
+    private void RefreshPvpPlugins()
+    {
+        var now = Environment.TickCount64;
+        if (!pvpPluginsChanged && now < nextPvpPluginCheck) return;
+        pvpPluginsChanged = false;
+        nextPvpPluginCheck = now + 3000;
+        var previous = PvpAccess;
+        PvpPlugins.Update(PluginInterface.InstalledPlugins.Where(p => p.IsLoaded)
+            .Select(p => (p.InternalName, p.Name)), Config.Pvp.IgnoredPluginIds);
+        if (previous != PvpAccess)
+        {
+            pvpFeature?.OnAvailabilityChanged();
+            advancedToolsFeature?.RefreshProtectionState();
+        }
+        pvpFeature?.UpdateIpc();
+    }
+
     private void UpdateStandaloneMachinist()
     {
-        if (machinistTriggerFeature == null)
-            return;
-
-        var pvp = Config.Pvp;
-        var now = Environment.TickCount64;
-        if (pvp.PauseWithOtherPlugins && Config.MachinistTrigger.Enabled && now >= nextFallbackConflictCheck)
-        {
-            PvpFeature.CheckConflicts(fallbackPvpConflicts);
-            nextFallbackConflictCheck = now + 3000;
-        }
-
-        if (pvp.AllowsAutomation(fallbackPvpConflicts.HasConflict))
+        if (machinistTriggerFeature == null) return;
+        if (PvpAccess.AllowsAutomation(Config.Pvp, PvpPlugins.HasConflict))
             machinistTriggerFeature.Update();
         else
-            machinistTriggerFeature.Suspend(pvp.IsPaused(fallbackPvpConflicts.HasConflict) ? "已暂停" : "教学模式");
+            machinistTriggerFeature.Suspend(PvpAccess.Restricted || IsPvpPaused ? "已暂停" : "教学模式");
     }
 
     private void OpenMachinistSettings()

@@ -106,10 +106,10 @@ internal sealed unsafe partial class PvpFeature
         var sync = cfg.Assist;
         var watchPackets = (inPvp || training) && (experimentalPacketGate.HasPending ||
             NeedCombat && cfg.Experimental.Packet is { Enabled: true, UseForAutomation: true });
-        var watchCombat = inPvp && (submittedLb != null || cfg.Marks.Chiten || s.Guard || s.Recuperate ||
-            s.Purify || s.Guardian || sync.Sync || MachinistActive ||
-            cfg.Display.Monitor || cfg.Display.Dancer || cfg.Limit.Enabled || cfg.Finish.Active || sync.Aoe ||
-            combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline);
+        var watchCombat = inPvp && (cfg.Marks.Chiten || !Access.Restricted && (submittedLb != null || s.Guard ||
+            s.Recuperate || s.Purify || s.Guardian || sync.Sync || MachinistActive || cfg.Display.Monitor ||
+            cfg.Display.Dancer || cfg.Limit.Enabled || cfg.Finish.Active || sync.Aoe ||
+            combat.Mode != PvpRunMode.Off || cfg.Rotation.ShowTimeline));
         if (!watchCombat && !watchPackets)
         {
             if (events is { IsEnabled: true } || !incoming.IsEmpty || castSeen.Count != 0 || mirrors.Count != 0) ResetEvents();
@@ -117,6 +117,13 @@ internal sealed unsafe partial class PvpFeature
         }
 
         EnableEvents();
+        if (Access.Restricted)
+        {
+            // Samurai signs still need confirmed releases, not combat reactions or skill mirroring.
+            while (incoming.TryDequeue(out var effect))
+                if (combat.Now - effect.Time <= 2000) combat.ObserveZantetsuken(effect);
+            return;
+        }
         if (!sync.Sync || sync.Host || !actionable || combat.Mode == PvpRunMode.Teach)
         {
             mirrors.Clear();

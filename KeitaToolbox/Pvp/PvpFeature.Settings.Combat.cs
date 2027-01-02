@@ -15,13 +15,14 @@ internal sealed unsafe partial class PvpFeature
         Toggle("地天武士    禁止 1、2，释放斩铁剑后改为攻击 3、4", ref m.Chiten);
         Toggle("正在接近的舞者或暗黑骑士    止步 1 至 3", ref m.Incoming);
         Toggle("血量低于 50% 的非坦克    攻击 5 至 8", ref m.Wounded);
-        Toggle("自动标记和集火标记仅自己可见", ref m.LocalOnly);
+        var markTypes = Access.Restricted ? "自动标记" : "自动标记和集火标记";
+        Toggle($"{markTypes}仅自己可见", ref m.LocalOnly);
         ImGui.BeginDisabled(m.LocalOnly);
         Toggle("允许覆盖队友的标记", ref m.AllowOverwritePartyMarks);
         ImGui.EndDisabled();
         Hint(m.LocalOnly ? "仅在自己的画面显示，不发送队伍标记。" : m.AllowOverwritePartyMarks
-            ? "自动标记和集火标记可覆盖队友的标记。撤标时只清除工具箱放置的标记。"
-            : "自动标记和集火标记会避开队友已用的编号和已标记的目标。");
+            ? $"{markTypes}可覆盖队友的标记。撤标时只清除工具箱放置的标记。"
+            : $"{markTypes}会避开队友已用的编号和已标记的目标。");
         Hint($"目标倒地或距离超过 {PvpMarks.ReleaseRange} 米时撤标。编号用满时，可直接转给更近的威胁或血量比例更低的敌人。");
         Section("语音与宏   ·   可与标记分开使用");
         Hint("每类威胁消失后再次出现才提醒。可用 {count} 人数、{distance} 最近距离、{job} 职业。宏填写一行以 / 开头的命令，可能发到聊天频道。");

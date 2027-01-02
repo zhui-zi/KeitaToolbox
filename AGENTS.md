@@ -2,6 +2,7 @@
 
 ## Architecture
 - `KeitaToolbox/`: Dalamud CN plugin (`net10.0`, `Dalamud.CN.NET.Sdk/15.0.0`, ImGui 1.89 bindings via `Dalamud.Bindings.ImGui`).
+- `Pvp/PvpAvailability.cs`: Runtime-only PvP access policy shared by navigation, commands, overlays, and automation. Refresh loaded plugin IDs at startup and on the framework thread after `ActivePluginsChanged`, with a three-second fallback. FFXIVPVPAuto limits the suite to Marks, Radar, and Experimental; never implement this by rewriting saved switches or pausing the entire suite.
 - PvP: `PvpRotation.cs` evaluates Auto fallback per skill through `PvpCombat.SelectTarget` and the same native readiness checks. Keep manual targets, ground placement and multi-hit optimization separate. `MchEffects.Add` owns signed Overheat normalization for both scans.
 - Settings UI architecture:
   - `SettingsNavigationPolicy.cs`: Pure navigation descriptors (`SettingsPageId`, sidebar groups, tabs), global search catalog and ranking, command reference entries, and toggle label formatting (unit-tested in `tests/KeitaToolbox.CoreChecks`).

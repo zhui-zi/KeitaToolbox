@@ -262,7 +262,7 @@ public sealed partial class Plugin
 
     private void DrawGlobalSearchResults(float scale)
     {
-        var matches = SettingsNavigationPolicy.Search(settingsSearchQuery);
+        var matches = SettingsNavigationPolicy.Search(settingsSearchQuery, PvpAccess);
         if (ImGui.SmallButton("返回当前页面"))
         {
             NavigateTo(selectedSettingsPage);
@@ -397,7 +397,7 @@ public sealed partial class Plugin
             SettingsPageId.OccultCrescent =>
                 occultPotFeature?.GetActiveFeatureCount() ?? 0,
 
-            SettingsPageId.Pvp => PvpFeature.CountEnabledPages(),
+            SettingsPageId.Pvp => PvpAccess.CountEnabledPages(Config),
 
             SettingsPageId.GoldSaucer =>
                 BoolCount(f.AutoOutOnALimb) +
@@ -433,9 +433,9 @@ public sealed partial class Plugin
         };
     }
 
-    private static bool IsAnyPvpFeatureEnabled() => PvpFeature.CountEnabledPages() > 0;
+    private static bool IsAnyPvpFeatureEnabled() => PvpAccess.CountEnabledPages(Config) > 0;
 
-    private bool IsPvpPaused => pvpFeature?.IsPaused ?? Config.Pvp.IsPaused(fallbackPvpConflicts.HasConflict);
+    private static bool IsPvpPaused => Config.Pvp.IsPaused(PvpPlugins.HasConflict);
 
     private static int BoolCount(bool value) => value ? 1 : 0;
 }

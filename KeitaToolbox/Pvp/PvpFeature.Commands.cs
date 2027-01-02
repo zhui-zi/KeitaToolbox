@@ -9,14 +9,10 @@ using Newtonsoft.Json.Converters;
 
 namespace KeitaToolbox;
 
-internal enum PvpPage
-{
-    Overview, Marks, Targets, Survival, Finish, Machinist, Limit, Rotation, Assist, Radar, Focus, Battlefield, Experimental, General,
-}
-
 internal sealed unsafe partial class PvpFeature
 {
-    private PvpPage page;
+    private PvpPage selectedPage;
+    private PvpPage Page => Access.Resolve(selectedPage);
     private const string PresetApi = "PvpAutoLb.Presets.";
     private ICallGateProvider<int>? presetApi, presetVersion;
     private ICallGateProvider<string, int, bool>? presetApply;
@@ -27,15 +23,12 @@ internal sealed unsafe partial class PvpFeature
         MetadataPropertyHandling = MetadataPropertyHandling.Ignore,
         Converters = [new StringEnumConverter()],
     };
-    private static readonly string[] PageNames =
-        ["总览", "标记预警", "选敌集火", "生存反制", "职业斩杀", "机工连招", "极限技",
-            "职业循环", "技能协同", "雷达地图", "焦点监控", "战场工具", "实验模块", "全局设置"];
     private static readonly string[] OrderNames =
         ["体型最大", "体型最小", "体力最高", "体力最低", "血量比例最高", "血量比例最低", "体力上限最高", "体力上限最低",
          "最近", "最远", "治疗职业", "防护职业", "输出职业", "集火人数最多"];
     private static readonly string[] ModeNames = ["关闭", "自动选敌", "手动选敌", "教学"];
     private static string ModeName(PvpRunMode mode) => ModeNames[(int)mode];
-    internal void SelectPage(PvpPage value) => page = value;
+    internal void SelectPage(PvpPage value) => selectedPage = Access.Resolve(value);
 
     internal void SelectCommandSettings(string? command)
     {
@@ -64,6 +57,7 @@ internal sealed unsafe partial class PvpFeature
 
     private void Cycle()
     {
+        if (Access.Restricted) return;
         var r = Config.Rotation;
         var now = stopped ? PvpRunMode.Off : r.Mode;
         var mode = r.Cycle switch
@@ -90,6 +84,7 @@ internal sealed unsafe partial class PvpFeature
         var words = command.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) { open(); return; }
         var verb = words[0].ToLowerInvariant();
+        if (!Access.AllowsCommand(verb)) { Print(PvpAvailability.CompatibilityNotice); return; }
         var value = words.Length > 1 ? words[1].ToLowerInvariant() : "";
         var s = Config.Survival;
         var f = Config.Finish;
@@ -98,10 +93,13 @@ internal sealed unsafe partial class PvpFeature
         switch (verb)
         {
             case "page":
-                if (Enum.TryParse<PvpPage>(value, true, out var item) && Enum.IsDefined(item)) SelectPage(item);
-                else if (Array.IndexOf(PageNames, value) is var index && index >= 0) SelectPage((PvpPage)index);
-                else { Print(string.Join("、", PageNames)); return; }
+                if (!Access.TryGetPage(value, out var item)) { Print("可用分类：" + Access.PageList); return; }
+                SelectPage(item);
                 open();
+                return;
+            case "help" when Access.Restricted:
+                Print(PvpAvailability.CompatibilityNotice);
+                Print("打开设置  page 分类名　全部暂停或恢复  pause [on|off]　发包自测  packet 动作ID [目标ID|self]");
                 return;
             case "help":
                 Print("打开设置  page 分类名　运行记录  log　极限技面板  hud　预设与统计  lb config");
@@ -281,7 +279,7 @@ internal sealed unsafe partial class PvpFeature
     {
         var framework = Plugin.Framework;
         if (framework.IsFrameworkUnloading) return false;
-        bool Apply() => !framework.IsFrameworkUnloading && presetApply != null &&
+        bool Apply() => !framework.IsFrameworkUnloading && !Access.Restricted && presetApply != null &&
             Config.Limit.AcceptPresets && ApplyPresets(json, version);
         try
         {
@@ -299,9 +297,9 @@ internal sealed unsafe partial class PvpFeature
         }
     }
 
-    private void UpdateIpc()
+    internal void UpdateIpc()
     {
-        if (!Config.Limit.AcceptPresets) { if (presetApi != null) ReleaseIpc(); return; }
+        if (Access.Restricted || !Config.Limit.AcceptPresets) { if (presetApi != null) ReleaseIpc(); return; }
         var pi = Plugin.PluginInterface;
         if (pi.InstalledPlugins.Any(p => p.IsLoaded && p.InternalName == "PvpAutoLb"))
         {

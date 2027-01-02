@@ -183,10 +183,12 @@ public sealed partial class Plugin
     {
         if (pvpFeature != null)
             pvpFeature.DrawSettings(scale, DrawBattlefieldSettings);
+        else if (PvpAccess.Restricted)
+            DrawUnavailable("PvP 与战场助手");
         else
         {
             if (Config.MachinistTrigger.Enabled)
-                PvpFeature.DrawConflictPause(fallbackPvpConflicts);
+                PvpFeature.DrawConflictPause(PvpPlugins);
             DrawBattlefieldSettings(scale);
             machinistTriggerFeature?.DrawSettings();
         }
@@ -378,6 +380,7 @@ public sealed partial class Plugin
             for (var i = 0; i < SettingsNavigationPolicy.CommandReferences.Length; i++)
             {
                 var item = SettingsNavigationPolicy.CommandReferences[i];
+                if (!item.IsAvailable(PvpAccess)) continue;
                 if (filter.Length > 0 &&
                     !item.Category.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
                     !item.Command.Contains(filter, StringComparison.OrdinalIgnoreCase) &&

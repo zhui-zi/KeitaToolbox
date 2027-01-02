@@ -564,11 +564,14 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
             ? arg1
             : skillPostActionMoveHook!.Original(arg1);
 
+    private static bool FrontlineInteractionEnabled =>
+        Plugin.Config.Features.FrontlineRemoteInteraction && !Plugin.PvpAccess.Restricted;
+
     private float ActionRangeDetour(uint actionId)
     {
         var original = actionRangeHook!.Original(actionId);
         if (Plugin.ProtectedFeaturesUnlocked &&
-            Plugin.Config.Features.FrontlineRemoteInteraction &&
+            FrontlineInteractionEnabled &&
             Plugin.ClientState.IsPvP)
             return original + CombatUtilityPolicy.GetFrontlineRangeBonus(
                 actionId,
@@ -1039,7 +1042,7 @@ internal sealed unsafe partial class AdvancedToolsFeature : IDisposable
             protectionUnlocked &&
             (settings.ActionRange ||
              settings.GapCloserRange ||
-             Plugin.Config.Features.FrontlineRemoteInteraction));
+             FrontlineInteractionEnabled));
         SetHookEnabled(
             selfResurrectHook,
             protectionUnlocked && settings.SelfResurrect);

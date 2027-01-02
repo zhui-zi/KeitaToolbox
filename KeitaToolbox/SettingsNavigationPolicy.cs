@@ -53,7 +53,11 @@ internal sealed record SettingsSearchMatch(
 internal sealed record CommandReferenceEntry(
     string Category,
     string Command,
-    string Description);
+    string Description,
+    PvpPage? RequiredPvpPage = null)
+{
+    internal bool IsAvailable(PvpAvailability access) => RequiredPvpPage is not { } page || access.Allows(page);
+}
 
 internal static class SettingsNavigationPolicy
 {
@@ -197,6 +201,9 @@ internal static class SettingsNavigationPolicy
         new("sys.about", SettingsPageId.SystemAndAbout, 2, "关于与许可", "查看当前版本、GitHub 项目主页、免责声明与开源许可", null, "版本 关于 许可 开源 github license about"),
     ];
 
+    private static readonly SettingsSearchEntry CompatiblePvp = new("pvp.suite", SettingsPageId.Pvp, 0,
+        "PvP 与战场助手", "标记预警、雷达地图与实验模块", "/ktb pvp help", "战场 纷争前线 水晶冲突 pvp frontline FFXIVPVPAuto");
+
     internal static readonly CommandReferenceEntry[] CommandReferences =
     [
         new("常规入口", "/ktb", "打开或切换到 Keita 工具箱主设置窗口（完整命令：/keitatoolbox）"),
@@ -213,10 +220,10 @@ internal static class SettingsNavigationPolicy
         new("角色与虚空", "/ktb bell", "调用虚空传唤铃"),
         new("角色与虚空", "/ktb chest", "打开部队储物柜"),
         new("角色与虚空", "/ktb bicolor", "打开当前地图的 4 级双色宝石商店"),
-        new("PvP 与战场", "/ktb pvp help", "在聊天栏查看完整的 PvP 子命令列表"),
-        new("PvP 与战场", "/ktb pvp target", "切换到下一个预设 PvP 选敌策略"),
-        new("PvP 与战场", "/ktb pvp 集火", "立即标记最佳敌群集火中心"),
-        new("PvP 与战场", "/ktb bf", "打开独立战场点位交互窗口（支持 /ktb bf all 触摸全部）"),
+        new("PvP 与战场", "/ktb pvp help", "在聊天栏查看当前可用的 PvP 子命令"),
+        new("PvP 与战场", "/ktb pvp target", "切换到下一个预设 PvP 选敌策略", PvpPage.Targets),
+        new("PvP 与战场", "/ktb pvp 集火", "立即标记最佳敌群集火中心", PvpPage.Targets),
+        new("PvP 与战场", "/ktb bf", "打开独立战场点位交互窗口（支持 /ktb bf all 触摸全部）", PvpPage.Battlefield),
         new("战斗与移动", "/ktb return", "立即执行即刻返回指令（需启用即刻返回）"),
         new("战斗与移动", "/ktb invincible", "立即触发无敌指令"),
         new("战斗与移动", "/ktb mouse", "传送到当前鼠标指向位置"),
@@ -263,7 +270,7 @@ internal static class SettingsNavigationPolicy
         return trimmed;
     }
 
-    internal static IReadOnlyList<SettingsSearchMatch> Search(string? query)
+    internal static IReadOnlyList<SettingsSearchMatch> Search(string? query, PvpAvailability pvp = default)
     {
         if (string.IsNullOrWhiteSpace(query))
             return [];
@@ -276,6 +283,11 @@ internal static class SettingsNavigationPolicy
         for (var i = 0; i < SearchCatalog.Length; i++)
         {
             var entry = SearchCatalog[i];
+            if (pvp.Restricted && entry.Page == SettingsPageId.Pvp)
+            {
+                if (entry.CardId != CompatiblePvp.CardId) continue;
+                entry = CompatiblePvp;
+            }
             var breadcrumb = FormatBreadcrumb(entry.Page, entry.TabIndex);
             var score = EvaluateEntry(entry, breadcrumb, tokens, entry.Command);
             foreach (var command in entry.AlternateCommands)

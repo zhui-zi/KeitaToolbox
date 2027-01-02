@@ -72,7 +72,7 @@ internal sealed unsafe partial class PvpFeature
         var big = d.Map.Enabled && (inPvp || d.Map.Outside);
         var small = d.Mini.Enabled && (inPvp || d.Mini.Outside);
         var icons = d.MapIcons && inPvp;
-        var score = d.Score && combat.Duty == PvpDuty.Frontline;
+        var score = !Access.Restricted && d.Score && combat.Duty == PvpDuty.Frontline;
         if (!big && !small && !icons && !score) return;
         var map = AgentMap.Instance();
         if (map == null) return;

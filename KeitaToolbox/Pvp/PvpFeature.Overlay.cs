@@ -100,19 +100,19 @@ internal sealed unsafe partial class PvpFeature
         try
         {
             if (Plugin.GameGui.GameUiHidden) return;
-            if (showLog) DrawRunLog();
+            if (!Access.Restricted && showLog) DrawRunLog();
             if (!active || InTransition || matchEnded || IsPaused || cleanupUntil != 0 ||
                 Plugin.ClientState.TerritoryType != territory || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player ||
                 player.EntityId != character ||
                 Environment.TickCount64 - combat.Now > 1500) return;
             var d = Config.Display;
-            if (inPvp || d.NeedsOutside)
+            if (inPvp || Access.NeedsOutside(d))
             {
                 DrawWorld(d, player.Position);
                 DrawMaps(d);
-                if (d.Focus && d.FocusPanel && (inPvp || d.FocusOutside) && focuses.Count > 0) DrawFocus(d);
+                if (!Access.Restricted && d.Focus && d.FocusPanel && (inPvp || d.FocusOutside) && focuses.Count > 0) DrawFocus(d);
             }
-            if (inPvp || training) DrawPanels(d);
+            if (!Access.Restricted && (inPvp || training)) DrawPanels(d);
         }
         catch (Exception ex)
         {
@@ -247,12 +247,13 @@ internal sealed unsafe partial class PvpFeature
         var draw = ImGui.GetBackgroundDrawList();
         var radar = d.Radar && (inPvp || d.Outside);
         var watch = inPvp && d.Watch;
-        var custom = inPvp && d.Custom;
-        var head = d.Focus && d.FocusHead && (inPvp || d.FocusOutside);
-        if (inPvp && Config.Finish.DrawSmite && combat.Self.Has(4488))
+        var full = !Access.Restricted;
+        var custom = full && inPvp && d.Custom;
+        var head = full && d.Focus && d.FocusHead && (inPvp || d.FocusOutside);
+        if (full && inPvp && Config.Finish.DrawSmite && combat.Self.Has(4488))
             Circle(draw, selfPosition, Config.Finish.SmiteRange, ImGui.GetColorU32(warning));
-        if (!radar && !watch && !custom && !head && !(inPvp && (d.Dancer || d.DancerWarning || d.Dragoon ||
-            Config.Marks.LocalOnly))) return;
+        var battlefield = full && inPvp && (d.Dancer || d.DancerWarning || d.Dragoon);
+        if (!radar && !watch && !custom && !head && !battlefield && !(inPvp && Config.Marks.LocalOnly)) return;
         if (radar && d.Signs) ReadMarks(combat.Now);
         if (radar && d.Fields)
         {
@@ -293,7 +294,7 @@ internal sealed unsafe partial class PvpFeature
             var show = radar && (!d.EnemyOnly || u.Enemy) && (d.Distance <= 0 || u.Distance <= d.Distance);
             if (ScenePlayer(u) is not { } player) continue;
             var position = player.Position;
-            if (inPvp && u.Enemy)
+            if (battlefield && u.Enemy)
             {
                 if (d.Dragoon && u.Job == 22 && u.Has(3180))
                     Circle(draw, position, 10, ImGui.GetColorU32(danger), 3);

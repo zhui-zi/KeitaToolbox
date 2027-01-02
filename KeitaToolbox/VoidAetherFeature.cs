@@ -175,6 +175,12 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
             !parts[0].Equals("battlefield", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        if (!Plugin.PvpAccess.Allows(PvpPage.Battlefield))
+        {
+            Plugin.Chat.Print("[Keita PvP] " + PvpAvailability.CompatibilityNotice);
+            return true;
+        }
+
         if (parts.Length == 1)
         {
             battlefieldWindowOpen = true;
@@ -343,7 +349,7 @@ internal sealed unsafe class VoidAetherFeature : IDisposable
 
     private void DrawBattlefieldWindow()
     {
-        if (!battlefieldWindowOpen)
+        if (!battlefieldWindowOpen || !Plugin.PvpAccess.Allows(PvpPage.Battlefield))
             return;
 
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(420f * PluginUi.Scale, 0f), ImGuiCond.FirstUseEver);

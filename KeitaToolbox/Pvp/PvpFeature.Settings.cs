@@ -48,7 +48,7 @@ internal sealed unsafe partial class PvpFeature
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(indicator, state);
-            if (line - ImGui.GetCursorPosX() > 490 * scale)
+            if (!Access.Restricted && line - ImGui.GetCursorPosX() > 490 * scale)
             {
                 ImGui.SameLine(0, 18 * scale);
                 ImGui.TextDisabled($"{PvpJobs.Name(job)}   ·   {RotationStatus}");
@@ -60,10 +60,11 @@ internal sealed unsafe partial class PvpFeature
                 edited = true;
             }
 
+            if (Access.Restricted) Hint(PvpAvailability.CompatibilityNotice);
             DrawConflictPause(conflicts);
             DrawNavigation();
             if (Environment.TickCount64 < noticeUntil) Plugin.DrawColoredWrapped(warning, notice);
-            var visible = ImGui.BeginChild($"PvpBody{page}", new Vector2(0, 0), false);
+            var visible = ImGui.BeginChild($"PvpBody{Page}", new Vector2(0, 0), false);
             try
             {
                 if (visible)
@@ -76,7 +77,7 @@ internal sealed unsafe partial class PvpFeature
                     ImGui.PushItemWidth(MathF.Max(100, MathF.Min(300 * scale, ImGui.GetContentRegionAvail().X * 0.5f)));
                     try
                     {
-                        switch (page)
+                        switch (Page)
                         {
                             case PvpPage.Overview: DrawOverview(); break;
                             case PvpPage.Marks: DrawMarkSettings(); break;
@@ -165,7 +166,7 @@ internal sealed unsafe partial class PvpFeature
             Plugin.Config.Save();
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip($"只对 {id} 生效，重启后保留。可在「全局设置」中取消。");
+            ImGui.SetTooltip($"只对 {id} 生效，重启后保留。取消勾选即可恢复冲突检测。");
     }
 
     private void DrawNavigation()
@@ -173,24 +174,27 @@ internal sealed unsafe partial class PvpFeature
         var width = ImGui.GetContentRegionAvail().X;
         var minimum = MathF.Max(95 * scale, ImGui.CalcTextSize("标记预警").X + 16 * scale);
         var gap = 5f * scale;
-        var columns = width + gap >= 7 * (minimum + gap) ? 7 : width >= 5 * minimum ? 5 : width >= 4 * minimum ? 4 : 3;
+        var pages = Access.Pages;
+        var columns = Math.Min(pages.Length, width + gap >= 7 * (minimum + gap) ? 7 :
+            width >= 5 * minimum ? 5 : width >= 4 * minimum ? 4 : 3);
         var item = new Vector2(MathF.Floor((width - gap * (columns - 1)) / columns), 31 * scale);
         var accent = Accent;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(2, 4) * scale);
-        for (var i = 0; i < PageNames.Length; i++)
+        for (var i = 0; i < pages.Length; i++)
         {
             if (i % columns != 0) ImGui.SameLine();
-            var selected = i == (int)page;
+            var target = pages[i];
+            var selected = target == Page;
             var color = selected ? accent : ImGui.GetStyle().Colors[(int)ImGuiCol.Text];
             color.W = selected ? 0.24f : 0.055f;
             ImGui.PushStyleColor(ImGuiCol.Button, color);
             if (selected) ImGui.PushStyleColor(ImGuiCol.Text, accent);
-            if (ImGui.Button(PageNames[i], item)) SelectPage((PvpPage)i);
-            if (PageEnabled((PvpPage)i))
+            if (ImGui.Button(PvpAvailability.Name(target), item)) SelectPage(target);
+            if (Access.IsEnabled(target, Plugin.Config))
             {
                 var start = ImGui.GetItemRectMin();
-                var waiting = IsPaused || stopped && (PvpPage)i == PvpPage.Rotation;
+                var waiting = IsPaused || stopped && target == PvpPage.Rotation;
                 ImGui.GetWindowDrawList().AddCircleFilled(start + new Vector2(8 * scale, 7 * scale),
                     2.6f * scale, ImGui.GetColorU32(waiting ? warning : good));
             }
@@ -229,38 +233,6 @@ internal sealed unsafe partial class PvpFeature
         }
         ImGui.PopID();
         ImGui.Spacing();
-    }
-
-    internal static int CountEnabledPages()
-    {
-        var count = 0;
-        for (var i = 0; i < PageNames.Length; i++)
-            if (PageEnabled((PvpPage)i)) count++;
-        return count;
-    }
-
-    private static bool PageEnabled(PvpPage p)
-    {
-        var c = Config;
-        var d = c.Display;
-        return p switch
-        {
-            PvpPage.Marks => c.Marks.Active,
-            PvpPage.Targets => c.Targets.Enabled || c.Marks.Cluster,
-            PvpPage.Survival => c.Survival.Active,
-            PvpPage.Finish => c.Finish.Active || c.Finish.DrawSmite,
-            PvpPage.Machinist => Plugin.Config.MachinistTrigger.Enabled,
-            PvpPage.Limit => c.Limit.Enabled || c.Limit.Hud || d.Timer ||
-                c.Limit.ManualOptimization && (c.Limit.OptimizeKnight || c.Limit.OptimizeWarrior),
-            PvpPage.Rotation => c.Rotation.Active,
-            PvpPage.Assist => c.Assist.Aoe || c.Assist.Sync,
-            PvpPage.Radar => d.Radar || d.Watch || d.Map.Enabled || d.Mini.Enabled || d.MapIcons,
-            PvpPage.Focus => d.Focus || d.Custom,
-            PvpPage.Battlefield => d.Score || d.Dancer || d.Dragoon || d.DancerWarning || d.Monitor ||
-                Plugin.Config.Features.FrontlineRemoteInteraction,
-            PvpPage.Experimental => c.Experimental.Active,
-            _ => false,
-        };
     }
 
     private void Section(string title) => PluginUi.DrawSectionHeader(title);
@@ -483,7 +455,7 @@ internal sealed unsafe partial class PvpFeature
             SelectPage(target);
             scrollToTop = true;
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip($"前往「{PageNames[(int)target]}」");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip($"前往「{PvpAvailability.Name(target)}」");
         status ??= enabled ? "已开" : "已关";
         var style = ImGui.GetStyle();
         var color = enabled ? good : Vector4.Lerp(style.Colors[(int)ImGuiCol.TextDisabled], style.Colors[(int)ImGuiCol.Text], 0.3f);
@@ -570,7 +542,7 @@ internal sealed unsafe partial class PvpFeature
         if (c.IgnoredPluginIds.Count != 0)
         {
             ImGui.Indent();
-            foreach (var id in c.IgnoredPluginIds.Order(StringComparer.Ordinal))
+            foreach (var id in c.IgnoredPluginIds.Where(PvpPluginConflicts.CanIgnore).Order(StringComparer.Ordinal))
                 DrawAlwaysIgnore(conflicts, id, $"始终忽略 {id}");
             ImGui.Unindent();
         }

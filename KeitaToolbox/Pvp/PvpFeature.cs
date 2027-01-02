@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
@@ -33,10 +32,11 @@ internal sealed unsafe partial class PvpFeature : IDisposable
     private readonly IDtrBarEntry bar;
     private int used;
     private uint territory, character, job, ownedTarget;
-    private long nextScan, nextPrune, nextSelect, nextAction, nextPluginCheck, combatEndedAt;
+    private long nextScan, nextPrune, nextSelect, nextAction, combatEndedAt;
     private bool active, matchEnded, inPvp, training, actionable, lastCombat, stopped, inCutscene;
     private Vector3 previousPosition;
-    private readonly PvpPluginConflicts conflicts = new();
+    private readonly PvpPluginConflicts conflicts = Plugin.PvpPlugins;
+    private static PvpAvailability Access => Plugin.PvpAccess;
     private string state = "等待进入 PvP", detail = "";
     private uint recommendation, recommendationTarget;
     private long recommendedAt;
@@ -118,15 +118,31 @@ internal sealed unsafe partial class PvpFeature : IDisposable
 
     internal bool IsPaused => Config.IsPaused(conflicts.HasConflict);
     internal bool IsRunning => active && actionable && !IsPaused;
-    private bool AllowsAutomation => Config.AllowsAutomation(conflicts.HasConflict);
+    private bool AllowsAutomation => Access.AllowsAutomation(Config, conflicts.HasConflict);
+    private bool MachinistActive => !Access.Restricted && job == 31 && Plugin.Config.MachinistTrigger.Enabled;
+    private bool NeedCombat => !Access.Restricted && (requests.Active || MachinistActive || Config.Targets.Enabled ||
+        Config.Finish.Active || Config.Limit.Enabled || ManualAim || Config.Survival.Active || Config.Assist.Sync ||
+        Config.Assist.Aoe || Config.Rotation.Mode != PvpRunMode.Off);
 
-    internal static void CheckConflicts(PvpPluginConflicts plugins) =>
-        plugins.Update(Plugin.PluginInterface.InstalledPlugins.Where(p => p.IsLoaded)
-            .Select(p => (p.InternalName, p.Name)), Config.IgnoredPluginIds);
-
-    private bool MachinistActive => job == 31 && Plugin.Config.MachinistTrigger.Enabled;
-    private bool NeedCombat => requests.Active || MachinistActive || Config.Targets.Enabled || Config.Finish.Active || Config.Limit.Enabled || ManualAim ||
-        Config.Survival.Active || Config.Assist.Sync || Config.Assist.Aoe || Config.Rotation.Mode != PvpRunMode.Off;
+    internal void OnAvailabilityChanged()
+    {
+        // Drop pending actions without discarding ownership of signs and shared fields.
+        actionable = false;
+        bar.Shown = false;
+        nextScan = nextSelect = nextAction = noticeUntil = combatEndedAt = 0;
+        lastCombat = false;
+        ownedTarget = recommendation = recommendationTarget = lastNativeFocus = 0;
+        if (clusterTarget != 0 && local[Config.Marks.ClusterSlot] == clusterTarget)
+            local[Config.Marks.ClusterSlot] = 0;
+        clusterTarget = 0;
+        clusterUntil = 0;
+        combat.ClearLife();
+        combat.Mode = PvpRunMode.Off;
+        ResetActions();
+        ResetEvents();
+        machinist?.Suspend("已暂停");
+        scrollToTop = true;
+    }
 
     internal void Update()
     {
@@ -169,12 +185,7 @@ internal sealed unsafe partial class PvpFeature : IDisposable
     {
         var cfg = Config;
         var r = cfg.Rotation;
-        if (now >= nextPluginCheck)
-        {
-            nextPluginCheck = now + 3000;
-            CheckConflicts(conflicts);
-            UpdateIpc();
-        }
+        var restricted = Access.Restricted;
         if (InTransition || Plugin.ObjectTable.LocalPlayer is not { Address: not 0 } player)
         {
             if (territory != 0) Reset(true);
@@ -213,9 +224,9 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             stopped = true;
         inCutscene = watching;
         var pause = IsPaused;
-        bar.Shown = r.ShowBar && (inPvp || training);
+        bar.Shown = !restricted && r.ShowBar && (inPvp || training);
         if (bar.Shown) bar.Text = pause ? "PvP · 暂停" : "PvP · " + RotationStatus;
-        if (matchEnded || pause || !inPvp && !training && !cfg.Display.NeedsOutside)
+        if (matchEnded || pause || !inPvp && !training && !Access.NeedsOutside(cfg.Display))
         {
             state = matchEnded ? "对局已结束" : cfg.Paused ? "已全部暂停" : pause ? "检测到其他战斗插件，已暂停" : "等待进入 PvP";
             if (active)
@@ -223,23 +234,22 @@ internal sealed unsafe partial class PvpFeature : IDisposable
                 if (pause && inPvp && !matchEnded) CleanupMarks(now);
                 else Reset(false);
             }
-            if (pause || matchEnded) machinist?.Suspend(state);
+            if (restricted || pause || matchEnded) machinist?.Suspend(state);
             else machinist?.Update();
             return;
         }
 
-        var scan = NeedCombat || submittedLb != null || experimentalPacketGate.HasPending || cfg.Marks.Active || cfg.Marks.Cluster || cfg.Display.Active || cfg.Limit.Hud ||
-                   r.NeedsDisplayScan || markLedger.HasWork ||
-                   fields.HasWork || restoreAt != 0 || cfg.Finish.DrawSmite || cfg.Experimental.Dancer.Enabled;
+        var scan = markLedger.HasWork || fields.HasWork || Access.NeedsScan(cfg,
+            NeedCombat || submittedLb != null || experimentalPacketGate.HasPending || restoreAt != 0);
         if (!scan)
         {
             if (active) Reset(false);
-            state = "未启用 PvP 辅助";
-            machinist?.Update();
+            state = restricted && cfg.Experimental.Active ? "实验模块已启用" : "未启用 PvP 辅助";
+            if (!restricted) machinist?.Update();
             return;
         }
         if (now < nextScan) return;
-        nextScan = now + (cfg.FastScan || MachinistActive && Plugin.Config.MachinistTrigger.FastScan
+        nextScan = now + (!restricted && cfg.FastScan || MachinistActive && Plugin.Config.MachinistTrigger.FastScan
             ? 0 : NeedCombat ? 33 : 100);
         active = true;
         combat.Now = now;
@@ -252,45 +262,23 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         };
 
         var alive = player.CurrentHp > 0 && !player.IsDead && player.StatusList.Address != 0;
-        if (alive && combat.AliveSince == 0) combat.AliveSince = now;
-        if (!alive && combat.AliveSince != 0)
-        {
-            if (r.StopOnDeath) stopped = true;
-            combat.ClearLife();
-            ResetActions();
-            ownedTarget = 0;
-        }
-        if (!alive) combat.AliveSince = 0;
         actionable = alive && player.IsTargetable && (inPvp || training) && !Occupied;
         combat.Moving = Vector3.DistanceSquared(previousPosition, player.Position) > 0.0001f;
         previousPosition = player.Position;
-        combat.InCombat = Plugin.Condition[ConditionFlag.InCombat];
-        if (alive && !lastCombat && combat.InCombat && r.StartOnCombat && !watching) stopped = false;
-        if (lastCombat && !combat.InCombat) combatEndedAt = now;
-        if (combat.InCombat) combatEndedAt = 0;
-        if (r.StopAfter && combatEndedAt > 0 && now - combatEndedAt >= r.StopSeconds * 1000L)
-        {
-            stopped = true;
-            combatEndedAt = 0;
-        }
-        lastCombat = combat.InCombat;
-        combat.Mode = r.EffectiveMode(job, combat.Duty, training, combat.InCombat, stopped);
-        var mch = Plugin.Config.MachinistTrigger;
-        var planning = MachinistActive && machinist != null && cfg.Rotation.Mode != PvpRunMode.Teach;
-        combat.MchOwnsLb = planning && cfg.Finish.UseInMachinistPlan(MchSkill.Marksman, mch, training);
-        combat.MchOwnsEagle = planning && cfg.Finish.UseInMachinistPlan(MchSkill.EagleEye, mch, training);
-
-        if (restoreAt != 0 && !watching) RestoreTarget();
+        if (!restricted) UpdateCombatState(alive, watching, now);
         Scan(player);
         UpdateEvents();
         experimentalPacketGate.Expire(now);
         UpdateInput();
-        ObserveLb();
-        UpdateFocus();
+        if (!restricted)
+        {
+            ObserveLb();
+            UpdateFocus();
+        }
         if (inPvp && !watching)
         {
             UpdateMarks(alive && !matchEnded);
-            UpdateFields(now, alive && !matchEnded);
+            UpdateFields(now, !restricted && alive && !matchEnded);
         }
         if (now >= nextPrune)
         {
@@ -302,6 +290,11 @@ internal sealed unsafe partial class PvpFeature : IDisposable
             PruneEvents();
         }
 
+        if (restricted)
+        {
+            state = !inPvp ? "仅显示雷达" : !alive ? "等待复活" : "运行中";
+            return;
+        }
         if (!actionable || training && combat.Enemies.Count == 0)
         {
             requests.Clear();
@@ -323,13 +316,44 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         Act();
     }
 
+    private void UpdateCombatState(bool alive, bool watching, long now)
+    {
+        var cfg = Config;
+        var r = cfg.Rotation;
+        if (alive && combat.AliveSince == 0) combat.AliveSince = now;
+        if (!alive && combat.AliveSince != 0)
+        {
+            if (r.StopOnDeath) stopped = true;
+            combat.ClearLife();
+            ResetActions();
+            ownedTarget = 0;
+        }
+        if (!alive) combat.AliveSince = 0;
+        combat.InCombat = Plugin.Condition[ConditionFlag.InCombat];
+        if (alive && !lastCombat && combat.InCombat && r.StartOnCombat && !watching) stopped = false;
+        if (lastCombat && !combat.InCombat) combatEndedAt = now;
+        if (combat.InCombat) combatEndedAt = 0;
+        if (r.StopAfter && combatEndedAt > 0 && now - combatEndedAt >= r.StopSeconds * 1000L)
+        {
+            stopped = true;
+            combatEndedAt = 0;
+        }
+        lastCombat = combat.InCombat;
+        combat.Mode = r.EffectiveMode(job, combat.Duty, training, combat.InCombat, stopped);
+        var mch = Plugin.Config.MachinistTrigger;
+        var planning = MachinistActive && machinist != null && r.Mode != PvpRunMode.Teach;
+        combat.MchOwnsLb = planning && cfg.Finish.UseInMachinistPlan(MchSkill.Marksman, mch, training);
+        combat.MchOwnsEagle = planning && cfg.Finish.UseInMachinistPlan(MchSkill.EagleEye, mch, training);
+        if (restoreAt != 0 && !watching) RestoreTarget();
+    }
+
     private void Scan(IPlayerCharacter player)
     {
         used = 0;
         combat.ClearFrame();
         combat.Self = Read(player, player, 0, false);
         combat.Allies.Add(combat.Self);
-        var filterMarks = inPvp && (Config.Targets.AttackMark || Config.Targets.FilterStop);
+        var filterMarks = !Access.Restricted && inPvp && (Config.Targets.AttackMark || Config.Targets.FilterStop);
         if (filterMarks) ReadMarks(combat.Now);
         if (training)
         {
@@ -346,12 +370,15 @@ internal sealed unsafe partial class PvpFeature : IDisposable
                 if (unit.Enemy) combat.Enemies.Add(unit);
                 else combat.Allies.Add(unit);
             }
-            if (territory == 554 && (Config.Targets.IceA || Config.Targets.IceB))
+            if (!Access.Restricted && territory == 554 && (Config.Targets.IceA || Config.Targets.IceB))
                 foreach (var actor in Plugin.ObjectTable)
                     if (actor is IBattleNpc { NameId: >= 4822 and <= 4845, IsTargetable: true, IsDead: false, Address: not 0 } ice &&
                         IsEnemy(ice)) combat.Enemies.Add(Read(ice, player, ice.NameId, true));
         }
 
+        combat.Current = Plugin.Targets.Target?.EntityId ?? 0;
+        if (combat.Current != ownedTarget) ownedTarget = 0;
+        if (Access.Restricted) return;
         foreach (var friend in combat.Allies)
         {
             if (!friend.Live || friend.Id == character) continue;
@@ -365,8 +392,6 @@ internal sealed unsafe partial class PvpFeature : IDisposable
                 combat.Incoming[focus.Id] = combat.Incoming.GetValueOrDefault(focus.Id) + damage;
             }
         }
-        combat.Current = Plugin.Targets.Target?.EntityId ?? 0;
-        if (combat.Current != ownedTarget) ownedTarget = 0;
     }
 
     private static bool IsEnemy(IBattleChara actor) =>
@@ -385,10 +410,10 @@ internal sealed unsafe partial class PvpFeature : IDisposable
         unit.Npc = npc;
         unit.Name = actor.Name.TextValue;
         unit.Enemy = enemy;
-        unit.MarkSlot = enemy && (Config.Targets.AttackMark || Config.Targets.FilterStop)
+        unit.MarkSlot = !Access.Restricted && enemy && (Config.Targets.AttackMark || Config.Targets.FilterStop)
             ? Array.IndexOf(actual, unit.Id) : -1;
         if (unit.MarkSlot < 0 && enemy && Config.Marks.LocalOnly) unit.MarkSlot = Array.IndexOf(local, unit.Id);
-        unit.InView = !enemy || !Config.Targets.ScreenOnly || Project(actor.Position + Vector3.UnitY, out _);
+        unit.InView = Access.Restricted || !enemy || !Config.Targets.ScreenOnly || Project(actor.Position + Vector3.UnitY, out _);
         unit.Party = (actor.StatusFlags & StatusFlags.PartyMember) != 0;
         unit.Alliance = (actor.StatusFlags & StatusFlags.AllianceMember) != 0;
         unit.Friend = (actor.StatusFlags & StatusFlags.Friend) != 0;

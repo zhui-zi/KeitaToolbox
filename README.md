@@ -14,6 +14,8 @@ Item Collection tracks equipment, weapon stages, materials, unlocks, and logs. I
 
 ## PvP
 
+**FFXIVPVPAuto compatibility**: While FFXIVPVPAuto is loaded, only Alerts & Marking, Radar & Maps, and Experimental Modules remain available in the PvP suite. Other PvP commands, overlays, and automation are disabled until it unloads. Saved settings, manual pause, and conflict handling for other plugins are preserved.
+
 Use `/ktb pvp help` for commands. The PvP panel groups job rotations, target selection, survival actions, finishers, limit breaks, and party coordination. Teaching mode shows recommendations without submitting actions.
 
 - **Auto rotation**: If a skill cannot hit the preferred enemy, Auto retries that skill using the configured target priorities. Manual targeting stays locked. The low-HP weaponskill and spell reserve requires automatic Recuperate and its healing conditions. During Overheat, Analysis gives a usable tool priority over Blazing Shot without blocking the shot when the tool cannot fire.

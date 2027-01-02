@@ -111,7 +111,7 @@ internal sealed partial class MachinistTriggerFeature
     private void DrawPanel()
     {
         var settings = Plugin.Config.MachinistTrigger;
-        if (!settings.ShowPanel)
+        if (!settings.ShowPanel || !Plugin.PvpAccess.Allows(PvpPage.Machinist))
             return;
 
         var open = true;

@@ -17,7 +17,7 @@ internal sealed unsafe partial class PvpFeature
     {
         var a = Config.Assist;
         var dancer = Config.Experimental.Dancer.Enabled && job == 38;
-        var manual = ManualAim || a.ManualGate && a.GateActive;
+        var manual = !Access.Restricted && (ManualAim || a.ManualGate && a.GateActive);
         if (!inPvp || !actionable || Config.Rotation.Mode == PvpRunMode.Teach && !dancer || !(manual || dancer))
         {
             DisableInput();
@@ -52,7 +52,7 @@ internal sealed unsafe partial class PvpFeature
         var original = input!.OriginalDisposeSafe;
         try
         {
-            if (!submitting && type == ActionType.Action && id != 0 &&
+            if (!Access.Restricted && !submitting && type == ActionType.Action && id != 0 &&
                 mode is ActionManager.UseActionMode.None or ActionManager.UseActionMode.Macro &&
                 Plugin.Framework.IsInFrameworkUpdateThread && !Plugin.Framework.IsFrameworkUnloading &&
                 Config.Rotation.Mode != PvpRunMode.Teach &&

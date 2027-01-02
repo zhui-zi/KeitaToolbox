@@ -13,13 +13,19 @@ internal sealed class PvpPluginConflicts
     internal string PendingNames { get; private set; } = "";
     internal bool IgnoreOnce;
     internal bool HasConflict => pendingIds.Length != 0 && !IgnoreOnce;
+    internal PvpAvailability Access { get; private set; }
 
-    internal static bool IsKnown(string id) => id is "FFXIVPVPAuto" or "PvpAutoLb" or "PvPSolver" or
-        "RotationSolver" or "RotationSolverReborn";
+    private static bool IsPvpAuto(string id) => string.Equals(id, "FFXIVPVPAuto", StringComparison.OrdinalIgnoreCase);
+    internal static bool CanIgnore(string id) => id is "PvpAutoLb" or "PvPSolver" or "RotationSolver" or "RotationSolverReborn";
+    internal static bool IsKnown(string id) => IsPvpAuto(id) || CanIgnore(id);
 
     internal void Update(IEnumerable<(string Id, string Name)> loaded, IReadOnlySet<string>? ignoredIds = null)
     {
-        Detected = loaded.Where(p => IsKnown(p.Id)).DistinctBy(p => p.Id)
+        var known = loaded.Where(p => IsKnown(p.Id)).ToArray();
+        var access = new PvpAvailability(known.Any(p => IsPvpAuto(p.Id)));
+        if (Access != access) IgnoreOnce = false;
+        Access = access;
+        Detected = known.Where(p => CanIgnore(p.Id)).DistinctBy(p => p.Id)
             .OrderBy(p => p.Id, StringComparer.Ordinal)
             .Select(p => (p.Id, string.IsNullOrWhiteSpace(p.Name) ? p.Id : p.Name)).ToArray();
         Names = string.Join("、", Detected.Select(p => p.Name));
@@ -37,7 +43,7 @@ internal sealed class PvpPluginConflicts
 
     internal void SetAlwaysIgnored(HashSet<string> ignoredIds, string id, bool enabled)
     {
-        if (!IsKnown(id)) return;
+        if (!CanIgnore(id)) return;
         var keepTemporary = enabled && IgnoreOnce;
         if (enabled) ignoredIds.Add(id);
         else ignoredIds.Remove(id);

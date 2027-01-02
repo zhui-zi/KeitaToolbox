@@ -71,11 +71,12 @@ internal sealed unsafe partial class PvpFeature
         var options = Config.Marks;
         var now = combat.Now;
         cleanupUntil = 0;
-        if (!options.Cluster || now >= clusterUntil ||
+        var cluster = !Access.Restricted && options.Cluster;
+        if (!cluster || now >= clusterUntil ||
             !combat.Units.TryGetValue(clusterTarget, out var unit) || !unit.Enemy || !unit.Available ||
             PvpMarks.BeyondRange(unit.SpatialDistance))
             clusterTarget = 0;
-        if (!options.Active && !options.Cluster && !markLedger.HasWork)
+        if (!options.Active && !cluster && !markLedger.HasWork)
         {
             Array.Clear(local);
             return;
@@ -162,7 +163,7 @@ internal sealed unsafe partial class PvpFeature
     private void RequestCluster()
     {
         var opt = Config.Marks;
-        if (!opt.Cluster || !active || !inPvp || !actionable || IsPaused)
+        if (Access.Restricted || !opt.Cluster || !active || !inPvp || !actionable || IsPaused)
         {
             Print("请先开启集火标记，并在 PvP 对局中使用。");
             return;

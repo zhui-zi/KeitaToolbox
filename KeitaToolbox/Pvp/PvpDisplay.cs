@@ -41,10 +41,9 @@ public sealed class PvpDisplay
     public Dictionary<uint, int> Cooldowns = new() { [29054] = 30 };
     public PvpRadarSettings Map = new(), Mini = new();
     public bool MapIcons, MapDead;
-    internal bool Active => Radar || Watch || Custom || Focus || Dancer || Dragoon || DancerWarning ||
-        Timer || Score || Monitor || Map.Enabled || Mini.Enabled || MapIcons;
-    internal bool NeedsOutside => Radar && Outside || Focus && FocusOutside ||
-        Map.Enabled && Map.Outside || Mini.Enabled && Mini.Outside;
+    internal bool RadarActive => Radar || Watch || Map.Enabled || Mini.Enabled || MapIcons;
+    internal bool RadarOutside => Radar && Outside || Map.Enabled && Map.Outside || Mini.Enabled && Mini.Outside;
+    internal bool Active => RadarActive || Custom || Focus || Dancer || Dragoon || DancerWarning || Timer || Score || Monitor;
 
     internal Vector4 RadarTint(PvpDuty duty, PvpUnit unit)
     {
